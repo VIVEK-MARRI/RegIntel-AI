@@ -34,6 +34,8 @@ from app.schemas.intelligence import (
     EvidenceChunk,
     IntelligenceQueryRequest,
     IntelligenceQueryResponse,
+    MaterialClaim,
+    VerificationStatus,
 )
 
 logger = logging.getLogger(__name__)
@@ -67,6 +69,11 @@ class PipelineContext:
     rerank_degraded: bool = False
     errors: List[str] = field(default_factory=list)
     stage_latencies: Dict[str, float] = field(default_factory=dict)
+    claims: List[Dict[str, Any]] = field(default_factory=list)
+    conflicts: List[Dict[str, Any]] = field(default_factory=list)
+    warnings: List[str] = field(default_factory=list)
+    abstention_reason: Optional[str] = None
+    temporal_applicability: Optional[Any] = None
 
 
 # ─── Pipeline ─────────────────────────────────────────────────────────────────
@@ -146,6 +153,7 @@ class IntelligencePipeline:
         """Execute the full intelligence pipeline and return a structured response."""
         t0 = time.perf_counter()
         ctx = PipelineContext(query=request.query)
+        ctx.temporal_applicability = getattr(request, "as_of_date", None)
 
         try:
             # Stage 1: Retrieve evidence
@@ -158,7 +166,11 @@ class IntelligencePipeline:
                 await self._stage_generate(ctx, request)
 
                 # Stage 3: Citation
-                self._stage_cite(ctx)
+                await self._stage_cite(
+                    ctx,
+                    db_session=db_session,
+                    organization_id=request.organization_id,
+                )
 
                 # Stage 4: Confidence scoring
                 self._stage_confidence(ctx, request)
@@ -232,17 +244,30 @@ class IntelligencePipeline:
             # enum comparison downstream — fail soft to "all sources"
             # instead of returning empty evidence.
             source = None
-            if request.source_filter and len(request.source_filter) == 1:
+            if request.source_filter:
                 from app.models.document import SourceEnum
-
-                raw = str(request.source_filter[0]).strip()
-                try:
-                    source = SourceEnum(raw.upper())
-                except ValueError:
+                validated_sources = []
+                unknown_sources = []
+                for raw in request.source_filter:
+                    try:
+                        validated_sources.append(SourceEnum(str(raw).strip().upper()))
+                    except ValueError:
+                        unknown_sources.append(str(raw))
+                if unknown_sources:
                     ctx.errors.append(
-                        f"source_filter: unknown source {raw!r}; searched all sources"
+                        f"source_filter: unknown source(s) {unknown_sources}"
                     )
-                    source = None
+                    ctx.warnings.append("INVALID_SOURCE_FILTER")
+                    ctx.stage_latencies["retrieve"] = (time.perf_counter() - t0) * 1000.0
+                    return
+                if len(validated_sources) != 1:
+                    ctx.errors.append(
+                        "source_filter: multiple source selection is not supported by the active retrieval provider"
+                    )
+                    ctx.warnings.append("UNSUPPORTED_MULTI_SOURCE_FILTER")
+                    ctx.stage_latencies["retrieve"] = (time.perf_counter() - t0) * 1000.0
+                    return
+                source = validated_sources[0]
             if self._hybrid_retriever is not None:
                 search_resp = await self._hybrid_retriever.search(
                     query=request.query,
@@ -250,6 +275,8 @@ class IntelligencePipeline:
                     rerank_score_threshold=request.score_threshold,
                     source=source,
                     active_only=request.active_only,
+                    organization_id=request.organization_id,
+                    as_of_date=request.as_of_date,
                 )
                 results = search_resp.results if hasattr(search_resp, "results") else []
                 ctx.rerank_degraded = bool(
@@ -429,7 +456,13 @@ class IntelligencePipeline:
             key_regulatory_references=answer.get("key_regulatory_references", []),
         )
 
-    def _stage_cite(self, ctx: PipelineContext) -> None:
+    async def _stage_cite(
+        self,
+        ctx: PipelineContext,
+        *,
+        db_session=None,
+        organization_id: str = "default",
+    ) -> None:
         """Stage 3: Citation extraction."""
         t0 = time.perf_counter()
         try:
@@ -509,6 +542,27 @@ class IntelligencePipeline:
                         c.model_dump() if hasattr(c, "model_dump") else dict(c)
                         for c in cite_resp
                     ]
+
+            if db_session is not None:
+                from app.services.citation.validator import CitationValidator
+
+                validator = CitationValidator(db_session)
+                valid_ids = await validator.validate(
+                    organization_id=organization_id,
+                    chunk_ids=[
+                        str(c.get("chunk_id", ""))
+                        for c in ctx.citations
+                        if c.get("chunk_id")
+                    ],
+                )
+                valid_set = set(valid_ids)
+                filtered = [
+                    c for c in ctx.citations
+                    if str(c.get("chunk_id", "")) in valid_set
+                ]
+                if len(filtered) != len(ctx.citations):
+                    ctx.warnings.append("INVALID_CITATIONS_REMOVED")
+                ctx.citations = filtered
         except Exception as exc:
             logger.warning("intelligence.cite failed: %s", exc)
             ctx.errors.append(f"citation: {exc}")
@@ -754,6 +808,8 @@ class IntelligencePipeline:
     def _stage_abstain(self, ctx: PipelineContext, reason: str = "insufficient_evidence") -> None:
         """Mark the pipeline as abstained and produce a structured abstention answer."""
         ctx.abstained = True
+        ctx.abstention_reason = reason
+        ctx.warnings = list(dict.fromkeys([*ctx.warnings, "INSUFFICIENT_EVIDENCE"]))
         ctx.answer = {
             "executive_summary": (
                 "I cannot provide a reliable answer to this question based on the "
@@ -898,6 +954,48 @@ class IntelligencePipeline:
             for c in ctx.citations
         ]
 
+        claims: List[MaterialClaim] = []
+        claim_texts = [
+            part.strip()
+            for part in (
+                answer_dict.get("executive_summary", "")
+                + " "
+                + answer_dict.get("detailed_explanation", "")
+            ).replace("\n", " ").split(".")
+            if part.strip()
+        ]
+        evidence_ids = [
+            str(c.get("chunk_id", ""))
+            for c in ctx.citations
+            if c.get("chunk_id")
+        ]
+        for index, claim_text in enumerate(claim_texts[:10], start=1):
+            status = VerificationStatus.VERIFIED if evidence_ids else VerificationStatus.INSUFFICIENT_EVIDENCE
+            if ctx.abstained:
+                status = VerificationStatus.INSUFFICIENT_EVIDENCE
+            elif ctx.rerank_degraded or "INVALID_CITATIONS_REMOVED" in ctx.warnings:
+                status = VerificationStatus.PARTIALLY_SUPPORTED
+            claims.append(
+                MaterialClaim(
+                    claim_id=f"claim_{index:03d}",
+                    claim=claim_text,
+                    evidence_ids=evidence_ids,
+                    citations=citations,
+                    support_status=status,
+                )
+            )
+
+        if ctx.abstained:
+            overall_status = VerificationStatus.INSUFFICIENT_EVIDENCE
+        elif ctx.conflicts:
+            overall_status = VerificationStatus.CONFLICTED
+        elif ctx.rerank_degraded or ctx.errors:
+            overall_status = VerificationStatus.PARTIALLY_SUPPORTED
+        elif claims and all(claim.support_status == VerificationStatus.VERIFIED for claim in claims):
+            overall_status = VerificationStatus.VERIFIED
+        else:
+            overall_status = VerificationStatus.UNVERIFIED
+
         return IntelligenceQueryResponse(
             run_id=ctx.run_id,
             query=ctx.query,
@@ -911,6 +1009,12 @@ class IntelligencePipeline:
                 caveats=answer_dict.get("caveats", ""),
             ),
             citations=citations,
+            claims=claims,
+            overall_verification_status=overall_status,
+            temporal_applicability=getattr(ctx.temporal_applicability, "isoformat", lambda: ctx.temporal_applicability)(),
+            conflicts=ctx.conflicts,
+            warnings=ctx.warnings,
+            abstention_reason=ctx.abstention_reason,
             evidence=evidence,
             confidence=ctx.confidence,
             confidence_level=ctx.confidence_level,

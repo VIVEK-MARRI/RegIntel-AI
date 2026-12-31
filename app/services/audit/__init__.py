@@ -781,6 +781,8 @@ class AuditService:
 
 def build_default_audit_service() -> AuditService:
     """Build a default :class:`AuditService` with a JSONL-backed store."""
+    if settings.ENV.lower() == "test":
+        return AuditService(InMemoryAuditStore())
     persist_path = os.path.join(settings.STORAGE_ROOT, "audit", "audit.jsonl")
     store = InMemoryAuditStore(persist_path=persist_path)
     return AuditService(store)

@@ -23,6 +23,14 @@ import logging
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy.ext.asyncio import AsyncSession
+from app.core.database import get_db_session
+from app.models.ingestion_job import IngestionJobStatus
+from app.repositories.ingestion_job import IngestionJobRepository
+from app.schemas.ingestion_job import IngestionJobResponse
+from app.security.rbac import Principal
+from app.security.api import require_access_principal
+import uuid
 
 from app.api.dependencies import get_ingestion_service, get_monitoring_service
 from app.schemas.ingestion import (
@@ -50,6 +58,66 @@ router = APIRouter(prefix="/ingestion", tags=["ingestion"])
 )
 async def health() -> Dict[str, Any]:
     return {"status": "ok", "module": "ingestion", "version": "7.2.0"}
+
+
+@router.get("/jobs/{job_id}", response_model=IngestionJobResponse)
+async def get_ingestion_job(
+    job_id: uuid.UUID,
+    db_session: AsyncSession = Depends(get_db_session),
+    principal: Principal = Depends(require_access_principal),
+) -> IngestionJobResponse:
+    repo = IngestionJobRepository(db_session)
+    job = await repo.get(job_id, organization_id=principal.organization_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Ingestion job not found")
+    return IngestionJobResponse.model_validate(job)
+
+
+@router.post("/jobs/{job_id}/retry", response_model=IngestionJobResponse)
+async def retry_ingestion_job(
+    job_id: uuid.UUID,
+    db_session: AsyncSession = Depends(get_db_session),
+    principal: Principal = Depends(require_access_principal),
+) -> IngestionJobResponse:
+    repo = IngestionJobRepository(db_session)
+    job = await repo.get(job_id, organization_id=principal.organization_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Ingestion job not found")
+    if job.status not in (IngestionJobStatus.FAILED, IngestionJobStatus.CANCELLED):
+        raise HTTPException(status_code=409, detail="Only failed or cancelled jobs can be retried")
+    if job.attempt_count >= job.max_attempts:
+        raise HTTPException(status_code=409, detail="Maximum retry attempts reached")
+    job.status = IngestionJobStatus.QUEUED
+    job.retry_available = True
+    job.error_code = None
+    job.error_description = None
+    job.completed_at = None
+    job.progress_percentage = 0
+    await db_session.commit()
+    await db_session.refresh(job)
+    return IngestionJobResponse.model_validate(job)
+
+
+@router.post("/jobs/{job_id}/cancel", response_model=IngestionJobResponse)
+async def cancel_ingestion_job(
+    job_id: uuid.UUID,
+    db_session: AsyncSession = Depends(get_db_session),
+    principal: Principal = Depends(require_access_principal),
+) -> IngestionJobResponse:
+    repo = IngestionJobRepository(db_session)
+    job = await repo.get(job_id, organization_id=principal.organization_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Ingestion job not found")
+    if job.status in (IngestionJobStatus.COMPLETED, IngestionJobStatus.FAILED):
+        raise HTTPException(status_code=409, detail="Terminal jobs cannot be cancelled")
+    await repo.update(
+        job,
+        status=IngestionJobStatus.CANCELLED,
+        progress=job.progress_percentage,
+        error_code="CANCELLED",
+    )
+    await db_session.refresh(job)
+    return IngestionJobResponse.model_validate(job)
 
 
 @router.get(

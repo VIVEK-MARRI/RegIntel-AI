@@ -13,6 +13,7 @@ Covers:
 from __future__ import annotations
 
 import tempfile
+import asyncio
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, List
@@ -86,6 +87,15 @@ def _reset_singletons(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     reset_threat_detector()
 
 
+def test_security_state_store_revocation_across_store_instance() -> None:
+    from app.security.state_store import SecurityStateStore
+
+    first = SecurityStateStore()
+    second = SecurityStateStore()
+    asyncio.run(first.revoke("refresh-jti-1"))
+    assert asyncio.run(second.is_revoked("refresh-jti-1")) is True
+
+
 # ─── JWT ───────────────────────────────────────────────────────────
 
 
@@ -98,6 +108,19 @@ class TestJWT:
         assert "read:public" in principal.scopes
         assert principal.expires_at is not None
         assert principal.issued_at is not None
+
+    def test_refresh_preserves_organization_claim(self, issuer: JWTIssuer) -> None:
+        pair = issuer.issue(
+            "alice",
+            roles=["analyst"],
+            extra_claims={
+                "organization_id": "org-a",
+                "org_id": "org-a",
+            },
+        )
+        refreshed = issuer.refresh(pair.refresh_token)
+        principal = issuer.verify(refreshed.access_token)
+        assert principal.raw_claims["organization_id"] == "org-a"
 
     def test_decode_jwt_helper(self, issuer: JWTIssuer) -> None:
         pair = issuer.issue("bob")

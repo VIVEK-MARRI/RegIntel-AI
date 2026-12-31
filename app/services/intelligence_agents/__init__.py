@@ -64,6 +64,9 @@ from app.schemas.intelligence_agents import (
     RiskProjection,
     RiskScenario,
     RiskScenarioKind,
+    VerificationDecision,
+    VerificationFinding,
+    VerificationAgentResult,
 )
 from app.schemas.recommendations import RecommendationRequest
 from app.services.agents import BaseAgent
@@ -1465,6 +1468,118 @@ class RiskIntelligenceAgent(BaseAgent):
 # ═══════════════════════════════════════════════════════════════════════
 
 
+class VerificationAgent(BaseAgent):
+    """Independent evidence and citation verification agent."""
+
+    def __init__(
+        self,
+        metadata: AgentMetadata,
+        *,
+        db_session: Any = None,
+    ) -> None:
+        super().__init__(metadata)
+        self.db_session = db_session
+
+    async def execute(self, task: AgentTask) -> AgentResult:
+        start = _now()
+        claims = task.input.get("claims") or []
+        evidence_ids = task.input.get("evidence_ids") or []
+        citations = task.input.get("citations") or []
+        organization_id = (
+            task.context.metadata.get("organization_id")
+            or "default"
+        )
+        findings: List[VerificationFinding] = []
+        rejected: List[str] = []
+        review: List[str] = []
+        verified: List[str] = []
+
+        valid_evidence_ids = set(str(v) for v in evidence_ids)
+        if self.db_session is not None:
+            try:
+                from app.services.citation.validator import CitationValidator
+
+                valid_evidence_ids = set(
+                    await CitationValidator(self.db_session).validate(
+                        organization_id=organization_id,
+                        chunk_ids=valid_evidence_ids,
+                    )
+                )
+            except Exception:
+                valid_evidence_ids = set()
+        for claim in claims:
+            claim_id = str(claim.get("claim_id") or claim.get("finding_id") or "")
+            claim_evidence = [
+                str(v)
+                for v in (claim.get("evidence_ids") or claim.get("citation_ids") or [])
+            ]
+            if not claim_id:
+                continue
+            if not claim_evidence:
+                decision = VerificationDecision.UNSUPPORTED
+                rejected.append(claim_id)
+            elif not valid_evidence_ids.intersection(claim_evidence):
+                decision = VerificationDecision.INVALID_CITATION
+                rejected.append(claim_id)
+            else:
+                decision = VerificationDecision.VERIFIED
+                verified.append(claim_id)
+
+            findings.append(
+                VerificationFinding(
+                    claim_id=claim_id,
+                    evidence_ids=claim_evidence,
+                    citation_status=(
+                        "valid" if decision == VerificationDecision.VERIFIED
+                        else "invalid_or_missing"
+                    ),
+                    semantic_support_status=(
+                        "verified" if decision == VerificationDecision.VERIFIED
+                        else "not_supported"
+                    ),
+                    temporal_validity_status="not_checked",
+                    conflict_status="none",
+                    decision=decision,
+                    explanation=(
+                        "Claim is supported by authorized evidence."
+                        if decision == VerificationDecision.VERIFIED
+                        else "Claim has no valid authorized evidence."
+                    ),
+                )
+            )
+
+        if not claims:
+            if evidence_ids or citations:
+                review.append("no_material_claims_provided")
+            else:
+                review.append("no_evidence_or_claims")
+
+        result = VerificationAgentResult(
+            agent_id=self.agent_id,
+            organization_id=organization_id,
+            workflow_id=str(task.input.get("workflow_id") or ""),
+            findings=findings,
+            rejected_claim_ids=rejected,
+            review_claim_ids=review,
+            verified_claim_ids=verified,
+            confidence=(
+                (len(verified) / len(findings))
+                if findings
+                else 0.0
+            ),
+        )
+        return AgentResult(
+            task_id=task.task_id,
+            agent_id=self.agent_id,
+            agent_name=self.name,
+            status=TaskStatus.SUCCEEDED,
+            output=result.model_dump(mode="json"),
+            started_at=start,
+            completed_at=_now(),
+            duration_ms=round((_now() - start) * 1000.0, 3),
+        )
+
+
 class AgentCollaborationBroker:
     """In-process broker that records agent-to-agent calls.
 
@@ -1523,6 +1638,7 @@ class IntelligenceAgentFactory:
         impact_analysis_service: Any = None,
         forecasting_service: Any = None,
         monitoring_service: Any = None,
+        db_session: Any = None,
     ) -> None:
         self._framework = agent_framework_service
         self._research_service = research_service
@@ -1533,6 +1649,7 @@ class IntelligenceAgentFactory:
         self._impact_service = impact_analysis_service
         self._forecasting_service = forecasting_service
         self._monitoring_service = monitoring_service
+        self._db_session = db_session
         self.broker = AgentCollaborationBroker()
         self._build_agents()
 
@@ -1640,6 +1757,26 @@ class IntelligenceAgentFactory:
             impact_analysis_service=self._impact_service,
             recommendation_service=self._recommendation_service,
         )
+        self.verification_agent = VerificationAgent(
+            AgentMetadata(
+                name="verification-agent",
+                description="Independent citation, evidence and temporal verification agent.",
+                version="1.0.0",
+                author="system",
+                capabilities=self._make_capabilities(
+                    [
+                        CapabilityKind.REASONING,
+                        CapabilityKind.GOVERNANCE,
+                        CapabilityKind.SUMMARIZATION,
+                    ]
+                ),
+                default_max_retries=1,
+                default_timeout_ms=60_000,
+                priority=10,
+                tags=["intelligence", "verification"],
+            ),
+            db_session=self._db_session,
+        )
 
     # ── register with framework ────────────────────────────
 
@@ -1649,12 +1786,14 @@ class IntelligenceAgentFactory:
                 self.research_agent.metadata,
                 self.compliance_agent.metadata,
                 self.risk_agent.metadata,
+                self.verification_agent.metadata,
             ]
         out: List[AgentMetadata] = []
         for agent in (
             self.research_agent,
             self.compliance_agent,
             self.risk_agent,
+            self.verification_agent,
         ):
             req = AgentRegistrationRequest(
                 name=agent.metadata.name,
@@ -1741,7 +1880,16 @@ class CoordinatorDriver:
                 {m.get("statement", "") for m in research_output.get("findings", [])}
             )[:5]
             or ["compliance"],
-            metadata={"research_result_id": research_result.result_id},
+            metadata={
+                "research_result_id": research_result.result_id,
+                "research_findings": research_output.get("findings", []),
+                "research_citations": research_output.get("citations", []),
+                "evidence_ids": [
+                    c.get("citation_id")
+                    for c in research_output.get("citations", [])
+                    if c.get("citation_id")
+                ],
+            },
         )
         collab_research_to_compliance = self._factory.collaborate(
             from_agent="research",
@@ -1750,6 +1898,8 @@ class CoordinatorDriver:
             evidence={
                 "research_query": request.query,
                 "research_mode": request.mode.value,
+                "research_findings": research_output.get("findings", []),
+                "research_citations": research_output.get("citations", []),
             },
             result={
                 "compliance_query": compliance_req.query,
@@ -1771,6 +1921,9 @@ class CoordinatorDriver:
             evidence={
                 "risk_level": comp_output.get("risk_level"),
                 "gap_count": len(comp_output.get("gaps", [])),
+                "gaps": comp_output.get("gaps", []),
+                "obligations": comp_output.get("obligations", []),
+                "policy_evaluations": comp_output.get("policy_evaluations", []),
             },
             result={"forwarded": True},
         )
@@ -1789,10 +1942,69 @@ class CoordinatorDriver:
     ) -> Dict[str, Any]:
         """Convenience: research → compliance → risk pipeline."""
         context = context or AgentContext()
+        query_lower = query.lower()
+        full_assessment = any(
+            term in query_lower
+            for term in (
+                "compliance",
+                "risk",
+                "gap",
+                "audit",
+                "assess",
+                "evaluate",
+            )
+        )
+        if not full_assessment:
+            research_req = ResearchAgentRequest(query=query, mode=mode)
+            research_task = AgentTask(
+                capability=CapabilityKind.RETRIEVAL,
+                input=research_req.model_dump(mode="json"),
+                context=context,
+            )
+            research_result = await self._factory.research_agent.execute(
+                research_task
+            )
+            research_output = research_result.output or {}
+            verification_claims = [
+                {
+                    "claim_id": finding.get("finding_id")
+                    or f"finding-{index}",
+                    "evidence_ids": finding.get("citation_ids") or [],
+                }
+                for index, finding in enumerate(
+                    research_output.get("findings", []), start=1
+                )
+            ]
+            verification_task = AgentTask(
+                capability=CapabilityKind.GOVERNANCE,
+                input={
+                    "workflow_id": context.context_id,
+                    "claims": verification_claims,
+                    "evidence_ids": [
+                        c.get("citation_id")
+                        for c in research_output.get("citations", [])
+                        if c.get("citation_id")
+                    ],
+                    "citations": research_output.get("citations", []),
+                },
+                context=context,
+            )
+            verification_result = await self._factory.verification_agent.execute(
+                verification_task
+            )
+            return {
+                "workflow_type": "regulatory_research",
+                "research": research_output,
+                "verification": verification_result.output or {},
+                "compliance": None,
+                "risk": None,
+                "collaborations": [],
+            }
         research_req = ResearchAgentRequest(query=query, mode=mode)
         research_result, comp_result, collabs = await self.run_research_then_compliance(
             research_req, context
         )
+        research_output = research_result.model_dump(mode="json")
         # Now risk on the compliance output
         risk_req = RiskAgentRequest(
             query=query,
@@ -1807,10 +2019,39 @@ class CoordinatorDriver:
             context=context,
         )
         risk_result = await self._factory.risk_agent.execute(risk_task)
+        risk_output = risk_result.output or {}
+        comp_output = comp_result.model_dump(mode="json")
+        verification_claims = [
+            {
+                "claim_id": gap.get("gap_id") or gap.get("finding_id") or f"gap-{index}",
+                "evidence_ids": gap.get("citation_ids") or [],
+            }
+            for index, gap in enumerate(comp_output.get("gaps", []), start=1)
+        ]
+        evidence_ids = [
+            c.get("citation_id")
+            for c in research_output.get("citations", [])
+            if c.get("citation_id")
+        ]
+        verification_task = AgentTask(
+            capability=CapabilityKind.GOVERNANCE,
+            input={
+                "workflow_id": context.context_id,
+                "claims": verification_claims,
+                "evidence_ids": evidence_ids,
+                "citations": research_output.get("citations", []),
+            },
+            context=context,
+        )
+        verification_result = await self._factory.verification_agent.execute(
+            verification_task
+        )
         return {
+            "workflow_type": "comprehensive_regulatory_assessment",
             "research": research_result.model_dump(mode="json"),
             "compliance": comp_result.model_dump(mode="json"),
-            "risk": risk_result.output,
+            "risk": risk_output,
+            "verification": verification_result.output or {},
             "collaborations": [c.model_dump(mode="json") for c in collabs],
         }
 

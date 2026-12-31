@@ -18,6 +18,7 @@ All request/response models follow the spec defined in Module 4.8:
 from __future__ import annotations
 
 import uuid
+from datetime import date
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Optional
@@ -88,6 +89,7 @@ class DenseSearchRequest(BaseModel):
         "cosine",
         description="Distance metric: cosine, inner_product, ip, l2, euclidean.",
     )
+    as_of_date: Optional[date] = None
 
 
 class BM25SearchRequest(BaseModel):
@@ -149,6 +151,7 @@ class HybridSearchRequest(BaseModel):
     use_query_analysis: bool = Field(
         True, description="If true the QueryAnalyzer is used to refine the strategy."
     )
+    as_of_date: Optional[date] = None
 
 
 # ─── Response Models ─────────────────────────────────────────────────────────

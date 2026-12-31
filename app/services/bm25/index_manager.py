@@ -50,7 +50,9 @@ def _default_bm25_storage_dir() -> str:
     # relative "storage/bm25" that would diverge from the rest of the app.
     from app.core.config import settings
 
-    return str(Path(settings.STORAGE_ROOT) / "bm25")
+    # Keep the contract platform-neutral.  Path may render backslashes on
+    # Windows, but configuration and API representations use POSIX separators.
+    return (Path(settings.STORAGE_ROOT) / "bm25").as_posix()
 
 
 # ---------------------------------------------------------------------------

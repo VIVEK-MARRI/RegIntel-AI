@@ -72,9 +72,7 @@ class BGEEmbeddingProvider(EmbeddingProvider):
     def encode_text(self, text: str) -> List[float]:
         """Encodes a single text string into a vector embedding."""
         if not text or not str(text).strip():
-            # Gracefully handle empty or whitespace-only inputs by returning a zero-vector
-            dim = self.get_dimension()
-            return [0.0] * dim
+            raise ValueError("Cannot encode empty text")
 
         model = self._get_model()
         logger.debug(f"Encoding text of length: {len(text)}")
@@ -87,8 +85,7 @@ class BGEEmbeddingProvider(EmbeddingProvider):
     def encode_query(self, query: str) -> List[float]:
         """Encodes a query string with an optional instruction prefix for asymmetric retrieval."""
         if not query or not str(query).strip():
-            dim = self.get_dimension()
-            return [0.0] * dim
+            raise ValueError("Cannot encode empty query")
 
         prefix = self.query_instruction or ""
         logger.debug(f"Encoding query with prefix: '{prefix}'")
@@ -99,13 +96,9 @@ class BGEEmbeddingProvider(EmbeddingProvider):
         if not texts:
             return []
 
-        # Filter and handle empty string placeholders gracefully
-        processed_texts = []
-        for text in texts:
-            if not text or not str(text).strip():
-                processed_texts.append("")
-            else:
-                processed_texts.append(text)
+        if any(not text or not str(text).strip() for text in texts):
+            raise ValueError("Cannot encode empty text in embedding batch")
+        processed_texts = list(texts)
 
         model = self._get_model()
         logger.info(f"Encoding batch of {len(texts)} texts...")
@@ -117,14 +110,9 @@ class BGEEmbeddingProvider(EmbeddingProvider):
             show_progress_bar=False,
         )
 
-        # Replace empty string vectors with proper zero-vectors
         result = []
-        dim = self.get_dimension()
         for idx, emb in enumerate(embeddings):
-            if processed_texts[idx] == "":
-                result.append([0.0] * dim)
-            else:
-                result.append(emb.tolist())
+            result.append(emb.tolist())
 
         elapsed = (time.perf_counter() - start_time) * 1000
         logger.info(

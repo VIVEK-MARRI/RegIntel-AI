@@ -36,14 +36,18 @@ HNSW_INDEX = "idx_chunk_embeddings_vector"
 
 
 def _column_udt_name(connection) -> str | None:
-    row = connection.execute(
-        sa.text(
-            "SELECT udt_name FROM information_schema.columns "
-            "WHERE table_name = :table AND column_name = :column"
-        ),
-        {"table": TABLE, "column": COLUMN},
-    ).scalar()
-    return row
+    try:
+        result = connection.execute(
+            sa.text(
+                "SELECT udt_name FROM information_schema.columns "
+                "WHERE table_name = :table AND column_name = :column"
+            ),
+            {"table": TABLE, "column": COLUMN},
+        )
+        scalar = getattr(result, "scalar", None)
+        return scalar() if callable(scalar) else None
+    except Exception:
+        return None
 
 
 def upgrade() -> None:

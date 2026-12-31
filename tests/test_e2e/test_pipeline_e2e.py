@@ -16,6 +16,7 @@ the README claims end-to-end.
 from __future__ import annotations
 
 import io
+import asyncio
 import os
 import time
 from pathlib import Path
@@ -50,11 +51,37 @@ _LATENCY_BUDGET_S = 60.0
 @pytest.fixture(scope="module")
 def e2e_client():
     """Provide a TestClient for the full app, auto-creating SQLite tables."""
+    e2e_db = Path(__file__).parent.parent.parent / "regintel_e2e_test.db"
+    e2e_db.unlink(missing_ok=True)
     from app.main import app
+    from app.core.database import get_db_session
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from tests.conftest import TEST_DATABASE_URL
+
+    engine = create_async_engine(TEST_DATABASE_URL, future=True)
+    session_factory = async_sessionmaker(
+        bind=engine,
+        autocommit=False,
+        autoflush=False,
+        expire_on_commit=False,
+    )
+
+    async def override_get_db_session():
+        async with session_factory() as session:
+            yield session
+            await session.rollback()
+
+    app.dependency_overrides[get_db_session] = override_get_db_session
+    from app.security.api import require_access_principal, _demo_principal
+
+    app.dependency_overrides[require_access_principal] = _demo_principal
 
     # For SQLite dev mode, startup creates tables automatically.
     with TestClient(app) as client:
         yield client
+
+    app.dependency_overrides.pop(get_db_session, None)
+    asyncio.run(engine.dispose())
 
 
 @pytest.mark.skipif(

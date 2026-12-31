@@ -44,6 +44,8 @@ from app.schemas.research import (
     ResearchStepStatus,
     ResearchStepType,
 )
+from app.security.api import require_access_principal
+from app.security.rbac import Principal
 from app.schemas.risk import (
     AffectedArea,
     AffectedAreaRecord,
@@ -276,8 +278,13 @@ def _build_service() -> IntelligenceAgentService:
 
 @pytest.fixture(autouse=True)
 def _reset_metrics():
+    app.dependency_overrides[require_access_principal] = lambda: Principal(
+        subject_id="test-user",
+        organization_id="default",
+    )
     reset_intelligence_agent_metrics()
     yield
+    app.dependency_overrides.pop(require_access_principal, None)
     reset_intelligence_agent_metrics()
 
 
@@ -1033,7 +1040,7 @@ async def test_api_coordinate_pipeline():
                 "/api/v1/agents/coordinate/pipeline",
                 json={"query": "KYC compliance risk", "mode": "general"},
             )
-            assert resp.status_code == 200, resp.text
+            assert resp.status_code == 202, resp.text
             data = resp.json()
             assert "research" in data
             assert "compliance" in data

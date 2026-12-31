@@ -27,6 +27,8 @@ from app.schemas.search import (
 )
 from app.schemas.reranker import RerankRequest, RerankResponse
 from app.services.reranker.service import RerankerService
+from app.security.rbac import Principal
+from app.security.api import require_access_principal
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +52,7 @@ index_router = APIRouter()
 async def semantic_search(
     request: SemanticSearchRequest,
     retrieval_service: RetrievalService = Depends(get_retrieval_service),
+    principal: Principal = Depends(require_access_principal),
 ) -> SearchResponse:
     try:
         # Resolve effective top_k when pagination is requested
@@ -64,6 +67,7 @@ async def semantic_search(
             distance_metric=request.distance_metric,
             source=request.source,
             document_id=request.document_id,
+            organization_id=principal.organization_id,
         )
 
         # Paginate the retrieved list in memory to support skip/limit slicing safely

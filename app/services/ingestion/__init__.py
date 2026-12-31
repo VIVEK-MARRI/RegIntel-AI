@@ -1117,6 +1117,8 @@ class AutoIngestionService:
                     lambda: self.coordinator.chunker.chunk(document_id),
                     step=IngestionStepName.CHUNK,
                 )
+                if not chunks:
+                    raise ValueError("chunking produced no persisted chunks")
                 run.chunks_created = len(chunks)
                 if self.coordinator.chunk_persister is not None:
                     from uuid import UUID as _UUID
@@ -1163,6 +1165,14 @@ class AutoIngestionService:
                     step=IngestionStepName.EMBED,
                 )
                 run.embeddings_created = int(result.get("processed_chunks", 0))
+                if (
+                    run.embeddings_created != run.chunks_created
+                    or int(result.get("failed_chunks", 0)) > 0
+                ):
+                    raise ValueError(
+                        "embedding persistence incomplete: "
+                        f"expected {run.chunks_created}, processed {run.embeddings_created}"
+                    )
                 embed_step.finish(
                     IngestionStepStatus.SUCCEEDED,
                     metadata={

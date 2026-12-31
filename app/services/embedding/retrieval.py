@@ -2,6 +2,7 @@ import time
 import math
 import uuid
 import logging
+from datetime import date
 from typing import List, Dict, Any, Optional
 from sqlalchemy import select, and_
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -51,6 +52,8 @@ class RetrievalService:
         source: Optional[SourceEnum] = None,
         document_id: Optional[uuid.UUID] = None,
         active_only: bool = True,
+        organization_id: Optional[str] = None,
+        as_of_date: Optional[date] = None,
     ) -> Dict[str, Any]:
         """Performs semantic search over chunk embeddings and returns top-K results with traces."""
         start_time = time.perf_counter()
@@ -103,6 +106,21 @@ class RetrievalService:
                 stmt = stmt.where(Document.source == source)
             if document_id:
                 stmt = stmt.where(DocumentChunk.document_id == document_id)
+            if organization_id:
+                stmt = stmt.where(Document.organization_id == organization_id)
+            if as_of_date:
+                stmt = stmt.where(
+                    (Document.effective_date.is_(None))
+                    | (Document.effective_date <= as_of_date)
+                )
+                stmt = stmt.where(
+                    (Document.expiry_date.is_(None))
+                    | (Document.expiry_date >= as_of_date)
+                )
+                stmt = stmt.where(
+                    (Document.repeal_date.is_(None))
+                    | (Document.repeal_date >= as_of_date)
+                )
 
             db_results = await self.db_session.execute(stmt)
             rows = db_results.all()
@@ -192,6 +210,21 @@ class RetrievalService:
                 subq_stmt = subq_stmt.where(Document.source == source)
             if document_id:
                 subq_stmt = subq_stmt.where(DocumentChunk.document_id == document_id)
+            if organization_id:
+                subq_stmt = subq_stmt.where(Document.organization_id == organization_id)
+            if as_of_date:
+                subq_stmt = subq_stmt.where(
+                    (Document.effective_date.is_(None))
+                    | (Document.effective_date <= as_of_date)
+                )
+                subq_stmt = subq_stmt.where(
+                    (Document.expiry_date.is_(None))
+                    | (Document.expiry_date >= as_of_date)
+                )
+                subq_stmt = subq_stmt.where(
+                    (Document.repeal_date.is_(None))
+                    | (Document.repeal_date >= as_of_date)
+                )
 
             subq = subq_stmt.subquery()
 

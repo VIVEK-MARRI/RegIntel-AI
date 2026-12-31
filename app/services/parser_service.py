@@ -70,6 +70,128 @@ class ParserService:
         parsed_pages = []
         doc_fitz = None
         try:
+            suffix = file_path.suffix.lower()
+            if suffix == ".txt":
+                raw = file_path.read_bytes()
+                text = None
+                for encoding in ("utf-8-sig", "utf-16", "cp1252", "latin-1"):
+                    try:
+                        text = raw.decode(encoding)
+                        break
+                    except UnicodeDecodeError:
+                        continue
+                if text is None:
+                    raise PDFParsingError("Unsupported text encoding")
+                parsed_pages = [{"page_number": 1, "content": text.strip()}]
+                if self.page_service is not None:
+                    await self.page_service.store_pages(doc.id, parsed_pages)
+                await self.document_service.update_document_status(doc.id, StatusEnum.PARSED)
+                await self.document_service.update_document_metadata(
+                    doc.id,
+                    __import__("app.schemas.document", fromlist=["DocumentUpdate"]).DocumentUpdate(page_count=1),
+                )
+                return parsed_pages
+
+            if suffix in (".html", ".htm"):
+                from html.parser import HTMLParser
+
+                class _TextExtractor(HTMLParser):
+                    def __init__(self):
+                        super().__init__()
+                        self.parts = []
+                    def handle_data(self, data):
+                        if data.strip():
+                            self.parts.append(data.strip())
+
+                raw = file_path.read_bytes()
+                text = raw.decode("utf-8", errors="replace")
+                extractor = _TextExtractor()
+                extractor.feed(text)
+                parsed_pages = [{"page_number": 1, "content": "\n".join(extractor.parts).strip()}]
+                if not parsed_pages[0]["content"]:
+                    raise PDFParsingError("HTML document contains no usable text")
+                if self.page_service is not None:
+                    await self.page_service.store_pages(doc.id, parsed_pages)
+                await self.document_service.update_document_status(doc.id, StatusEnum.PARSED)
+                await self.document_service.update_document_metadata(
+                    doc.id,
+                    __import__("app.schemas.document", fromlist=["DocumentUpdate"]).DocumentUpdate(page_count=1),
+                )
+                return parsed_pages
+
+            if suffix == ".csv":
+                import csv
+                raw = file_path.read_text(encoding="utf-8-sig", errors="replace")
+                reader = csv.reader(raw.splitlines())
+                lines = []
+                for row in reader:
+                    if row:
+                        lines.append(" | ".join(cell.strip() for cell in row))
+                if not lines:
+                    raise PDFParsingError("CSV document contains no rows")
+                parsed_pages = [{"page_number": 1, "content": "\n".join(lines)}]
+                if self.page_service is not None:
+                    await self.page_service.store_pages(doc.id, parsed_pages)
+                await self.document_service.update_document_status(doc.id, StatusEnum.PARSED)
+                await self.document_service.update_document_metadata(
+                    doc.id,
+                    __import__("app.schemas.document", fromlist=["DocumentUpdate"]).DocumentUpdate(page_count=1),
+                )
+                return parsed_pages
+
+            if suffix == ".docx":
+                import zipfile
+                import xml.etree.ElementTree as ET
+                namespace = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+                with zipfile.ZipFile(file_path) as archive:
+                    xml_root = ET.fromstring(archive.read("word/document.xml"))
+                lines = []
+                for paragraph in xml_root.findall(".//w:p", namespace):
+                    text = "".join(
+                        node.text or ""
+                        for node in paragraph.findall(".//w:t", namespace)
+                    ).strip()
+                    if text:
+                        lines.append(text)
+                if not lines:
+                    raise PDFParsingError("DOCX document contains no paragraph text")
+                parsed_pages = [{"page_number": 1, "content": "\n".join(lines)}]
+                if self.page_service is not None:
+                    await self.page_service.store_pages(doc.id, parsed_pages)
+                await self.document_service.update_document_status(doc.id, StatusEnum.PARSED)
+                await self.document_service.update_document_metadata(
+                    doc.id,
+                    __import__("app.schemas.document", fromlist=["DocumentUpdate"]).DocumentUpdate(page_count=1),
+                )
+                return parsed_pages
+
+            if suffix == ".xlsx":
+                try:
+                    import openpyxl
+                except ImportError as exc:
+                    raise PDFParsingError("XLSX support requires openpyxl") from exc
+                workbook = openpyxl.load_workbook(file_path, read_only=True, data_only=True)
+                pages = []
+                for sheet_index, sheet in enumerate(workbook.worksheets, start=1):
+                    lines = [f"[Sheet: {sheet.title}]"]
+                    for row in sheet.iter_rows(values_only=True):
+                        values = ["" if value is None else str(value) for value in row]
+                        if any(values):
+                            lines.append(" | ".join(values))
+                    if len(lines) > 1:
+                        pages.append({"page_number": sheet_index, "content": "\n".join(lines)})
+                workbook.close()
+                if not pages:
+                    raise PDFParsingError("XLSX workbook contains no cell data")
+                if self.page_service is not None:
+                    await self.page_service.store_pages(doc.id, pages)
+                await self.document_service.update_document_status(doc.id, StatusEnum.PARSED)
+                await self.document_service.update_document_metadata(
+                    doc.id,
+                    __import__("app.schemas.document", fromlist=["DocumentUpdate"]).DocumentUpdate(page_count=len(pages)),
+                )
+                return pages
+
             if fitz is None:
                 raise RuntimeError(
                     "PyMuPDF (fitz) is required for PDF parsing but is not installed."

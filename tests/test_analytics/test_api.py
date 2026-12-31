@@ -27,17 +27,7 @@ ANALYTICS_TABLES = [
 ]
 
 
-@pytest.fixture(scope="session")
-def event_loop():
-    """Create an event loop for the test session."""
-    import asyncio
-
-    loop = asyncio.new_event_loop()
-    yield loop
-    loop.close()
-
-
-@pytest_asyncio.fixture(scope="session")
+@pytest_asyncio.fixture
 async def api_engine():
     """Create a test database engine with a shared in-memory connection."""
     engine = create_async_engine(

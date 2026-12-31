@@ -357,6 +357,22 @@ def on_startup(
         except Exception as exc:
             logger.warning("Could not auto-create tables: %s", exc)
 
+    elif settings.ENV.lower() == "test":
+        try:
+            from sqlalchemy import create_engine, text
+
+            sync_engine = create_engine(settings.DATABASE_URL_SYNC)
+            with sync_engine.begin() as db_conn:
+                db_conn.execute(
+                    text(
+                        "ALTER TABLE documents ADD COLUMN IF NOT EXISTS "
+                        "organization_id VARCHAR(128) NOT NULL DEFAULT 'default'"
+                    )
+                )
+            sync_engine.dispose()
+        except Exception as exc:
+            logger.warning("Could not align test tenant schema: %s", exc)
+
     checker = get_health_checker()
     registered = register_default_health_checks(
         checker,

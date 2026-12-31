@@ -24,7 +24,10 @@ class DocumentService:
         logger.info(f"Registering document with checksum: {doc_create.checksum}")
 
         # Check for duplication
-        existing = await self.repository.get_document_by_checksum(doc_create.checksum)
+        existing = await self.repository.get_document_by_checksum(
+            doc_create.checksum,
+            organization_id=doc_create.organization_id,
+        )
         if existing:
             raise DuplicateDocumentError(doc_create.checksum)
 
@@ -39,6 +42,7 @@ class DocumentService:
             status=StatusEnum.UPLOADED,
             checksum=doc_create.checksum,
             page_count=doc_create.page_count,
+            organization_id=doc_create.organization_id,
         )
 
         created_doc = await self.repository.create_document(doc)
@@ -46,9 +50,16 @@ class DocumentService:
         logger.info(f"Registered new document: {created_doc.id}")
         return created_doc
 
-    async def get_document_by_id(self, document_id: uuid.UUID) -> Document:
+    async def get_document_by_id(
+        self,
+        document_id: uuid.UUID,
+        organization_id: Optional[str] = None,
+    ) -> Document:
         """Retrieves a document by its primary key or raises DocumentNotFoundError."""
-        doc = await self.repository.get_document(document_id)
+        doc = await self.repository.get_document(
+            document_id,
+            organization_id=organization_id,
+        )
         if not doc:
             raise DocumentNotFoundError(str(document_id))
         return doc
@@ -61,6 +72,7 @@ class DocumentService:
         sort_order: str = "desc",
         skip: int = 0,
         limit: int = 100,
+        organization_id: Optional[str] = None,
     ) -> Sequence[Document]:
         """Lists documents using repository layer filters and sorting."""
         return await self.repository.list_documents(
@@ -70,6 +82,7 @@ class DocumentService:
             sort_order=sort_order,
             skip=skip,
             limit=limit,
+            organization_id=organization_id,
         )
 
     async def update_document_status(

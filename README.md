@@ -17,6 +17,14 @@
 > service wakes up. Sign in to explore the dashboard, Copilot, research
 > reports, and audit trail against the seeded demo data.
 
+## Demo
+
+https://github.com/VIVEK-MARRI/RegIntel-AI/raw/main/brag-output/brag.mp4
+
+> **Regulations → Evidence → Intelligence → Compliance → Traceability.**
+> A 20-second walkthrough of the Copilot, compliance risk scoring, and hash-chain audit trail.
+> Download [`brag-output/brag.mp4`](brag-output/brag.mp4) to watch locally if the inline player doesn't load.
+
 ## Overview
 
 Regulatory teams need to find relevant provisions, understand their implications, assess compliance risk, trace decisions, and keep an auditable trail. RegIntel-AI brings these into one system: a FastAPI backend with hybrid retrieval, deterministic agent coordination, governance workflows, and hash-chained audit — fronted by a React workspace covering research, compliance, audit, agents, and administration.
@@ -152,11 +160,26 @@ Copy `.env.example` to `.env` first. Without an LLM key the backend boots in cle
 
 $0 Render Blueprint (`render.yaml`): static frontend + Python API + free Neon Postgres. Docker Compose with Nginx is provided for self-hosting. Cold starts and ephemeral local state apply on the free tier.
 
+## Document ingestion
+
+Upload a document with `POST /api/v1/documents/upload`. The API validates the file, stores an original under the authorized organization, creates a durable ingestion job, and returns HTTP 202 with `document_id` and `job_id`.
+
+Run the separate worker with:
+
+```bash
+python -m app.services.ingestion_worker
+```
+
+Supported formats are PDF, TXT, DOCX, HTML, CSV, and XLSX. Job state is available through `GET /api/v1/ingestion/jobs/{job_id}`; failed or cancelled jobs can be retried or cancelled through the corresponding job endpoints. Secure originals are available only to the owning organization at `GET /api/v1/documents/{document_id}/original`.
+
 ## Documentation
 
+* [`docs/README.md`](docs/README.md) — documentation index
 * `docs/FRONTEND_ARCHITECTURE_FINAL.md` — frontend architecture reference
 * `docs/FINAL_FRONTEND_QA_STAGE17.md` — release-readiness review
 * `docs/architecture/01-system-architecture.md` — system design
+* `docs/DOCUMENT_INGESTION_AUDIT.md` — document pipeline audit
+* `docs/DOCUMENT_INGESTION_ARCHITECTURE.md` — durable ingestion architecture
 * Stage `docs/*_STAGE*.md` — per-surface engineering notes
 
 ## License

@@ -22,6 +22,8 @@ from app.schemas.intelligence_agents import (
     RiskAgentResult,
 )
 from app.services.intelligence_agents import IntelligenceAgentService
+from app.security.rbac import Principal
+from app.security.api import require_access_principal
 
 router = APIRouter(prefix="/agents", tags=["intelligence-agents"])
 
@@ -63,9 +65,12 @@ async def risk_health(
 async def run_research(
     request: ResearchAgentRequest,
     svc: IntelligenceAgentService = _service_dep(),
+    principal: Principal = Depends(require_access_principal),
 ) -> ResearchAgentResult:
     try:
-        return await svc.run_research(request, context=AgentContext(actor="api"))
+        context = AgentContext(actor="api", metadata={"organization_id": principal.organization_id})
+        request.context["organization_id"] = principal.organization_id
+        return await svc.run_research(request, context=context)
     except RuntimeError as exc:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -77,9 +82,13 @@ async def run_research(
 async def run_compliance(
     request: ComplianceAgentRequest,
     svc: IntelligenceAgentService = _service_dep(),
+    principal: Principal = Depends(require_access_principal),
 ) -> ComplianceAgentResult:
     try:
-        return await svc.run_compliance(request, context=AgentContext(actor="api"))
+        return await svc.run_compliance(
+            request,
+            context=AgentContext(actor="api", metadata={"organization_id": principal.organization_id}),
+        )
     except RuntimeError as exc:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -91,9 +100,13 @@ async def run_compliance(
 async def run_risk(
     request: RiskAgentRequest,
     svc: IntelligenceAgentService = _service_dep(),
+    principal: Principal = Depends(require_access_principal),
 ) -> RiskAgentResult:
     try:
-        return await svc.run_risk(request, context=AgentContext(actor="api"))
+        return await svc.run_risk(
+            request,
+            context=AgentContext(actor="api", metadata={"organization_id": principal.organization_id}),
+        )
     except RuntimeError as exc:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -104,10 +117,11 @@ async def run_risk(
 # ─── Coordinator (multi-agent pipeline) ──────────────────────
 
 
-@router.post("/coordinate/pipeline", status_code=status.HTTP_200_OK)
+@router.post("/coordinate/pipeline", status_code=status.HTTP_202_ACCEPTED)
 async def coordinate_pipeline(
     payload: Dict[str, Any],
     svc: IntelligenceAgentService = _service_dep(),
+    principal: Principal = Depends(require_access_principal),
 ) -> Dict[str, Any]:
     """Run the full research → compliance → risk pipeline."""
     query = payload.get("query")
@@ -121,7 +135,11 @@ async def coordinate_pipeline(
         mode = ResearchMode(mode_str)
     except ValueError:
         mode = ResearchMode.GENERAL
-    return await svc.coordinate(query, mode=mode)
+    context = AgentContext(
+        actor="api",
+        metadata={"organization_id": principal.organization_id},
+    )
+    return await svc.coordinate(query, mode=mode, context=context)
 
 
 # ─── Metrics + collaborations ────────────────────────────────

@@ -156,6 +156,10 @@ class Settings(BaseSettings):
     STORAGE_ROOT: str = Field(
         default="storage", description="Local storage base directory path"
     )
+    MAX_UPLOAD_SIZE_BYTES: int = Field(default=100 * 1024 * 1024)
+    INGESTION_MAX_ATTEMPTS: int = Field(default=3)
+    INGESTION_WORKER_POLL_SECONDS: float = Field(default=2.0)
+    INGESTION_JOB_STALE_SECONDS: int = Field(default=600)
 
     # Embeddings
     EMBEDDING_MODEL_NAME: str = Field(
@@ -338,6 +342,10 @@ class Settings(BaseSettings):
         ge=1,
         description="Lockout duration in seconds after max failed attempts",
     )
+    REDIS_URL: str = Field(
+        default="",
+        description="Shared Redis URL for distributed rate limits, lockout and revocation",
+    )
 
     # ─── Bootstrapping & docs visibility ────────────────────────
     SEED_DEFAULT_USERS: bool = Field(
@@ -373,6 +381,20 @@ class Settings(BaseSettings):
         "deploys. Answers are then rule-based and EVERY response carries "
         "demo_mode=true. Never enable for real compliance work.",
     )
+
+    @model_validator(mode="after")
+    def _validate_production_mode(self) -> Self:
+        if self.ENV.lower() == "production":
+            if self.LLM_PROVIDER.lower() == "mock" and not self.DEMO_MODE:
+                raise ValueError(
+                    "Production requires a real LLM provider; set DEMO_MODE=true "
+                    "only for an explicitly supported demo deployment"
+                )
+            if "*" in [origin.strip() for origin in self.CORS_ORIGINS.split(",")]:
+                raise ValueError(
+                    "CORS_ORIGINS must not contain '*' in production"
+                )
+        return self
 
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", extra="ignore"

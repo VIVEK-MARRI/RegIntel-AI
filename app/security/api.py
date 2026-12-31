@@ -27,25 +27,18 @@ from app.security.secrets import get_secrets_manager
 from app.security.threat_detection import get_threat_detector
 
 # ─── Account lockout tracker ───────────────────────────────────────
-_lockout_lock = threading.Lock()
-_lockout_attempts: Dict[str, int] = {}
-_lockout_until: Dict[str, float] = {}
-_LOCKOUT_MAX = 5
-_LOCKOUT_DURATION = 300.0
+async def _check_lockout(identity: str) -> None:
+    from app.security.state_store import security_state_store
+
+    remaining = await security_state_store.check_lockout(identity)
+    if remaining is not None:
+        raise HTTPException(
+            status_code=429,
+            detail=f"account temporarily locked out; retry in {remaining}s",
+        )
 
 
-def _check_lockout(identity: str) -> None:
-    with _lockout_lock:
-        until = _lockout_until.get(identity)
-        if until is not None and time.time() < until:
-            remaining = int(until - time.time())
-            raise HTTPException(
-                status_code=429,
-                detail=f"account temporarily locked out; retry in {remaining}s",
-            )
-
-
-def _record_failure(identity: str) -> None:
+async def _record_failure(identity: str) -> None:
     # Honor the Settings values (configurable via .env / environment);
     # os.environ lookup retained as a fallback for test harnesses that
     # inject plain env vars without touching Settings.
@@ -64,33 +57,32 @@ def _record_failure(identity: str) -> None:
             )
         )
     )
-    if max_attempts <= 0:
-        return
-    with _lockout_lock:
-        _lockout_attempts[identity] = _lockout_attempts.get(identity, 0) + 1
-        if _lockout_attempts[identity] >= max_attempts:
-            _lockout_until[identity] = time.time() + duration
+    from app.security.state_store import security_state_store
+
+    await security_state_store.record_failure(
+        identity,
+        max_attempts=max_attempts,
+        duration_seconds=duration,
+    )
 
 
-def _reset_lockout(identity: str) -> None:
-    with _lockout_lock:
-        _lockout_attempts.pop(identity, None)
-        _lockout_until.pop(identity, None)
+async def _reset_lockout(identity: str) -> None:
+    from app.security.state_store import security_state_store
+
+    await security_state_store.reset_lockout(identity)
 
 
 # ─── Refresh token revocation ─────────────────────────────────────
-_revoked_refresh_tokens: Set[str] = set()
-_revocation_lock = threading.Lock()
+async def _revoke_refresh_token(jti: str) -> None:
+    from app.security.state_store import security_state_store
+
+    await security_state_store.revoke(jti)
 
 
-def _revoke_refresh_token(jti: str) -> None:
-    with _revocation_lock:
-        _revoked_refresh_tokens.add(jti)
+async def _is_refresh_token_revoked(jti: str) -> bool:
+    from app.security.state_store import security_state_store
 
-
-def _is_refresh_token_revoked(jti: str) -> bool:
-    with _revocation_lock:
-        return jti in _revoked_refresh_tokens
+    return await security_state_store.is_revoked(jti)
 
 
 logger = logging.getLogger(__name__)
@@ -162,10 +154,13 @@ def _demo_principal() -> Principal:
     """Return a full-access demo principal used when AUTH_ENABLED=False."""
     return Principal(
         subject_id="demo-user",
-        email="demo@regintel.ai",
-        username="demo",
-        full_name="Demo User",
-        roles={Role.ADMIN, Role.ANALYST, Role.OPERATOR, Role.AUDITOR, Role.ADMIN},
+        roles=(Role.ADMIN, Role.ANALYST, Role.OPERATOR, Role.AUDITOR),
+        organization_id="default",
+        extra_claims={
+            "email": "demo@regintel.ai",
+            "username": "demo",
+            "full_name": "Demo User",
+        },
     )
 
 
@@ -214,6 +209,25 @@ def require_access_principal(request: Request) -> Principal:
             status_code=401, detail="missing or invalid bearer token"
         )
     return principal
+
+
+def require_permission_dependency(*required: Permission):
+    """Create a FastAPI dependency that requires every listed permission."""
+
+    def dependency(principal: Principal = Depends(require_access_principal)) -> Principal:
+        missing = [permission for permission in required if not principal.has_permission(permission)]
+        if missing:
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "insufficient_permissions",
+                    "required": [permission.value for permission in required],
+                    "missing": [permission.value for permission in missing],
+                },
+            )
+        return principal
+
+    return dependency
 
 
 # ─── Health ────────────────────────────────────────────────────────
@@ -281,6 +295,10 @@ async def signup(body: SignupRequest) -> SignupResponse:
         user.user_id,
         roles=rbac_roles,
         scopes=[],
+        extra_claims={
+            "organization_id": user.organization_id,
+            "org_id": user.organization_id,
+        },
     )
 
     return SignupResponse(
@@ -311,24 +329,24 @@ async def login(body: LoginRequest) -> LoginResponse:
     from app.services.admin import _verify_password
 
     identity = f"login:{body.email}"
-    _check_lockout(identity)
+    await _check_lockout(identity)
 
     svc = build_default_admin_service()
     user = svc.get_user_by_email(body.email)
 
     if user is None:
-        _record_failure(identity)
+        await _record_failure(identity)
         raise HTTPException(status_code=401, detail="invalid email or password")
 
     if user.status.value != "active":
-        _record_failure(identity)
+        await _record_failure(identity)
         raise HTTPException(status_code=401, detail="account is not active")
 
     if not _verify_password(body.password, user.password_hash):
-        _record_failure(identity)
+        await _record_failure(identity)
         raise HTTPException(status_code=401, detail="invalid email or password")
 
-    _reset_lockout(identity)
+    await _reset_lockout(identity)
 
     role_names = []
     for rid in user.role_ids:
@@ -354,6 +372,10 @@ async def login(body: LoginRequest) -> LoginResponse:
         user.user_id,
         roles=rbac_roles,
         scopes=[],
+        extra_claims={
+            "organization_id": user.organization_id,
+            "org_id": user.organization_id,
+        },
     )
 
     user.last_login_at = time.time()
@@ -454,14 +476,38 @@ async def refresh_token(body: Dict[str, str]) -> TokenResponse:
     if principal.raw_claims.get("token_use") != "refresh":
         raise HTTPException(status_code=401, detail="not a refresh token")
     jti = principal.raw_claims.get("jti", "")
-    if jti and _is_refresh_token_revoked(jti):
+    if jti and await _is_refresh_token_revoked(jti):
         raise HTTPException(status_code=401, detail="refresh token revoked")
-    _revoke_refresh_token(jti)
+    await _revoke_refresh_token(jti)
     try:
         pair = _security_jwt_issuer.refresh(refresh)
     except Exception as exc:
         raise HTTPException(status_code=401, detail=f"refresh failed: {exc}") from exc
     return TokenResponse(**pair.to_dict())
+
+
+@router.post(
+    "/auth/logout",
+    summary="Revoke the caller's access and refresh tokens",
+)
+async def logout(
+    principal: Principal = Depends(require_access_principal),
+    body: Optional[Dict[str, str]] = None,
+) -> Dict[str, bool]:
+    """Revoke the access token and optional refresh token."""
+    jti = str(principal.extra_claims.get("jti", ""))
+    await _revoke_refresh_token(jti)
+    refresh = (body or {}).get("refresh_token", "")
+    if refresh:
+        try:
+            from app.main import _security_jwt_issuer
+
+            refresh_principal = _security_jwt_issuer.verify(refresh)
+            refresh_jti = str(refresh_principal.raw_claims.get("jti", ""))
+            await _revoke_refresh_token(refresh_jti)
+        except Exception:
+            pass
+    return {"revoked": True}
 
 
 @router.get(

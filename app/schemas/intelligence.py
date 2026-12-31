@@ -14,7 +14,9 @@ evolve independently.
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
+from datetime import date
 from pydantic import BaseModel, Field
+from enum import Enum
 
 
 # ─── Request ──────────────────────────────────────────────────────────────────
@@ -23,6 +25,11 @@ from pydantic import BaseModel, Field
 class IntelligenceQueryRequest(BaseModel):
     """Request for the canonical end-to-end intelligence query."""
 
+    organization_id: str = Field(
+        default="default",
+        exclude=True,
+        repr=False,
+    )
     query: str = Field(
         ...,
         min_length=3,
@@ -65,6 +72,10 @@ class IntelligenceQueryRequest(BaseModel):
     active_only: bool = Field(
         default=True,
         description="Whether to retrieve only active (non-superseded) documents.",
+    )
+    as_of_date: Optional[date] = Field(
+        default=None,
+        description="Historical applicability date. When set, retrieve only provisions effective by this date.",
     )
 
     model_config = {"extra": "forbid"}
@@ -113,6 +124,24 @@ class CitationItem(BaseModel):
     relevance_score: Optional[float] = None
 
 
+class VerificationStatus(str, Enum):
+    VERIFIED = "VERIFIED"
+    PARTIALLY_SUPPORTED = "PARTIALLY_SUPPORTED"
+    UNVERIFIED = "UNVERIFIED"
+    CONFLICTED = "CONFLICTED"
+    INSUFFICIENT_EVIDENCE = "INSUFFICIENT_EVIDENCE"
+    REVIEW_REQUIRED = "REVIEW_REQUIRED"
+    REJECTED = "REJECTED"
+
+
+class MaterialClaim(BaseModel):
+    claim_id: str
+    claim: str
+    evidence_ids: List[str] = Field(default_factory=list)
+    citations: List[CitationItem] = Field(default_factory=list)
+    support_status: VerificationStatus = VerificationStatus.UNVERIFIED
+
+
 class ConfidenceBreakdown(BaseModel):
     """Per-factor confidence breakdown."""
 
@@ -138,6 +167,15 @@ class IntelligenceQueryResponse(BaseModel):
         default_factory=list,
         description="Citations backing the answer.",
     )
+    claims: List[MaterialClaim] = Field(
+        default_factory=list,
+        description="Material claims with deterministic evidence associations.",
+    )
+    overall_verification_status: VerificationStatus = VerificationStatus.UNVERIFIED
+    temporal_applicability: Optional[date] = None
+    conflicts: List[Dict[str, Any]] = Field(default_factory=list)
+    warnings: List[str] = Field(default_factory=list)
+    abstention_reason: Optional[str] = None
 
     # ── Evidence (retrieved chunks) ─────────────────────────────────────────
     evidence: List[EvidenceChunk] = Field(

@@ -38,7 +38,11 @@ class StorageService:
         return checksum
 
     async def save_file(
-        self, file_data: BinaryIO, original_filename: str, source: str
+        self,
+        file_data: BinaryIO,
+        original_filename: str,
+        source: str,
+        organization_id: str = "default",
     ) -> tuple[str, str]:
         """Saves a file after checking for duplicates based on SHA-256 checksum.
 
@@ -61,7 +65,9 @@ class StorageService:
         checksum = await self.calculate_checksum(file_data)
 
         # Check duplication in the database registry
-        existing = await self.repository.get_document_by_checksum(checksum)
+        existing = await self.repository.get_document_by_checksum(
+            checksum, organization_id=organization_id
+        )
         if existing:
             logger.warning(
                 f"File upload rejected. Checksum duplicate found in registry: {checksum}"
@@ -74,7 +80,10 @@ class StorageService:
             file_ext = ".pdf"  # Fallback to pdf if not specified
 
         new_filename = f"{uuid.uuid4()}{file_ext}"
-        destination_path = f"{source_upper}/{new_filename}"
+        safe_org = "".join(
+            ch if ch.isalnum() or ch in "-_" else "_" for ch in organization_id
+        )
+        destination_path = f"{safe_org}/{source_upper}/{new_filename}"
 
         # Store file using provider
         await self.provider.save_file(file_data, destination_path)
@@ -90,3 +99,7 @@ class StorageService:
     async def file_exists(self, file_path: str) -> bool:
         """Checks if a file exists in storage."""
         return await self.provider.file_exists(file_path)
+
+    async def read_file(self, file_path: str) -> bytes:
+        """Reads an original file from storage."""
+        return await self.provider.read_file(file_path)

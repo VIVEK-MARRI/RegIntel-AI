@@ -186,6 +186,66 @@ class SlidingWindowRateLimiter:
                 self._hits.pop(identity, None)
 
 
+class RedisSlidingWindowRateLimiter:
+    """Redis-backed sliding-window limiter shared across workers."""
+
+    def __init__(self, redis_url: str) -> None:
+        try:
+            import redis.asyncio as redis_async
+
+            self._redis = redis_async.from_url(redis_url, decode_responses=True)
+        except ImportError as exc:
+            raise RuntimeError(
+                "REDIS_URL is configured but the redis package is unavailable"
+            ) from exc
+
+    async def allow(
+        self,
+        identity: str,
+        *,
+        limit: int,
+        window_seconds: float,
+    ) -> Tuple[bool, int, float]:
+        import time
+
+        now = time.time()
+        key = f"regintel:rate:{identity}"
+        member = uuid.uuid4().hex
+        script = """
+        redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
+        local count = redis.call('ZCARD', KEYS[1])
+        if count >= tonumber(ARGV[3]) then
+            local oldest = redis.call('ZRANGE', KEYS[1], 0, 0, 'WITHSCORES')
+            local retry = 0
+            if oldest[1] then
+                retry = tonumber(ARGV[2]) - (tonumber(ARGV[4]) - tonumber(oldest[2]))
+                if retry < 0 then retry = 0 end
+            end
+            redis.call('EXPIRE', KEYS[1], math.ceil(tonumber(ARGV[2])) + 1)
+            return {0, 0, retry}
+        end
+        redis.call('ZADD', KEYS[1], ARGV[4], ARGV[5])
+        redis.call('EXPIRE', KEYS[1], math.ceil(tonumber(ARGV[2])) + 1)
+        local remaining = tonumber(ARGV[3]) - count - 1
+        if remaining < 0 then remaining = 0 end
+        return {1, remaining, 0}
+        """
+        values = await self._redis.eval(
+            script,
+            1,
+            key,
+            now - window_seconds,
+            window_seconds,
+            limit,
+            now,
+            member,
+        )
+        allowed = bool(int(values[0]))
+        remaining = int(values[1])
+        retry_after = float(values[2])
+        return allowed, remaining, retry_after
+
+
 # ─── Security headers middleware ──────────────────────────────────────────
 
 
@@ -350,9 +410,15 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             client = request.client
             identity = f"ip:{client.host if client else 'unknown'}"
             limit = self.default_limit
-        allowed, remaining, retry_after = self.limiter.allow(
+        import inspect
+
+        limit_result = self.limiter.allow(
             identity, limit=limit, window_seconds=self.window_seconds
         )
+        if inspect.isawaitable(limit_result):
+            allowed, remaining, retry_after = await limit_result
+        else:
+            allowed, remaining, retry_after = limit_result
         if not allowed:
             from starlette.responses import JSONResponse
 
@@ -454,6 +520,89 @@ class ProductionAuthMiddleware(BaseHTTPMiddleware):
                 {"detail": "missing or invalid bearer token"},
                 status_code=401,
             )
+
+        jti = str(principal.raw_claims.get("jti", "") or "")
+        if jti:
+            try:
+                from app.security.state_store import security_state_store
+
+                if await security_state_store.is_revoked(jti):
+                    return JSONResponse(
+                        {"detail": "token revoked"},
+                        status_code=401,
+                    )
+            except Exception:
+                return JSONResponse(
+                    {"detail": "token revocation verification unavailable"},
+                    status_code=401,
+                )
+
+        try:
+            from app.security.rbac import Permission, Principal
+
+            rbac_principal = Principal.from_jwt(principal)
+            required: Optional[Set[str]] = None
+            path = request.url.path
+            method = request.method.upper()
+
+            if path.startswith("/api/v1/admin"):
+                required = (
+                    {"manage:users"}
+                    if method in {"POST", "PUT", "PATCH", "DELETE"}
+                    else {"read:admin"}
+                )
+            elif path.startswith("/api/v1/security"):
+                required = (
+                    {"write:security"}
+                    if method in {"POST", "PUT", "PATCH", "DELETE"}
+                    else {"read:security"}
+                )
+            elif path.startswith("/api/v1/documents"):
+                required = (
+                    {"write:documents"}
+                    if method in {"POST", "PUT", "PATCH", "DELETE"}
+                    else {"read:documents"}
+                )
+            elif path.startswith("/api/v1/search") or path.startswith("/api/v1/retrieval"):
+                required = {"read:documents"}
+            elif path.startswith("/api/v1/agents") or path.startswith("/api/v1/orchestrator"):
+                required = (
+                    {"exec:agents"}
+                    if method in {"POST", "PUT", "PATCH", "DELETE"}
+                    else {"read:agents"}
+                )
+            elif path.startswith("/api/v1/workflow"):
+                required = {"exec:workflows"}
+            elif path.startswith("/api/v1/research"):
+                required = (
+                    {"write:research"}
+                    if method in {"POST", "PUT", "PATCH", "DELETE"}
+                    else {"read:research"}
+                )
+            elif path.startswith("/api/v1/compliance"):
+                required = (
+                    {"write:compliance"}
+                    if method in {"POST", "PUT", "PATCH", "DELETE"}
+                    else {"read:compliance"}
+                )
+
+            if required:
+                granted = {permission.value for permission in rbac_principal.permissions()}
+                missing = required - granted
+                if missing:
+                    return JSONResponse(
+                        {
+                            "detail": "insufficient permissions",
+                            "required": sorted(required),
+                            "missing": sorted(missing),
+                        },
+                        status_code=403,
+                    )
+        except Exception:
+            return JSONResponse(
+                {"detail": "authorization verification failed"},
+                status_code=401,
+            )
         return await call_next(request)
 
 
@@ -522,4 +671,5 @@ __all__ = [
     "RequestTracingMiddleware",
     "SecurityHeadersMiddleware",
     "SlidingWindowRateLimiter",
+    "RedisSlidingWindowRateLimiter",
 ]

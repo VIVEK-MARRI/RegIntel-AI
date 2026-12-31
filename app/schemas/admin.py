@@ -102,6 +102,7 @@ class User(BaseModel):
     created_at: float = Field(default_factory=time.time)
     updated_at: float = Field(default_factory=time.time)
     metadata: Dict[str, Any] = Field(default_factory=dict)
+    organization_id: str = "default"
 
 
 class UserCreateRequest(BaseModel):
@@ -117,6 +118,7 @@ class UserCreateRequest(BaseModel):
     department: str = ""
     status: UserStatus = UserStatus.ACTIVE
     metadata: Dict[str, Any] = Field(default_factory=dict)
+    organization_id: str = "default"
 
 
 class UserUpdateRequest(BaseModel):
@@ -130,6 +132,7 @@ class UserUpdateRequest(BaseModel):
     department: Optional[str] = None
     status: Optional[UserStatus] = None
     metadata: Optional[Dict[str, Any]] = None
+    organization_id: Optional[str] = None
 
 
 class UserFilter(BaseModel):

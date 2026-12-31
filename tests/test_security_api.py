@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 
 import pytest
 from fastapi.testclient import TestClient
+from fastapi import Request
 
 from app.middleware import AuditLog, AuditLogEntry
 from app.security.audit_review import (
@@ -52,7 +53,7 @@ from app.security.threat_detection import (
 @pytest.fixture(scope="module")
 def client() -> TestClient:
     """Return a ``TestClient`` with deterministic security wiring."""
-    os.environ.setdefault("SECURITY_DEV_TOKEN_ENDPOINT", "true")
+    os.environ["SECURITY_DEV_TOKEN_ENDPOINT"] = "true"
     os.environ.setdefault("REGINTEL_JWT_SECRET", "x" * 48)
 
     import app.main as main_module
@@ -71,6 +72,19 @@ def client() -> TestClient:
         )
     )
     main_module._security_jwt_issuer = issuer  # type: ignore[attr-defined]
+
+    from app.security.api import require_access_principal, _demo_principal
+    from app.security.rbac import Principal
+
+    def test_principal(request: Request) -> Principal:
+        auth = request.headers.get("authorization", "")
+        if not auth.lower().startswith("bearer "):
+            return _demo_principal()
+        token = auth.split(" ", 1)[1].strip()
+        jwt_principal = issuer.verify(token)
+        return Principal.from_jwt(jwt_principal)
+
+    main_module.app.dependency_overrides[require_access_principal] = test_principal
 
     # Wire a fresh, in-memory audit review.
     audit_log = AuditLog()

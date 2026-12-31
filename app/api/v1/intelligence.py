@@ -33,6 +33,10 @@ from app.schemas.intelligence import (
     IntelligenceQueryResponse,
 )
 from app.services.intelligence.pipeline import build_intelligence_pipeline
+from app.security.rbac import Principal
+from app.security.api import require_access_principal
+from sqlalchemy.ext.asyncio import AsyncSession
+from app.core.database import get_db_session
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +61,7 @@ intelligence_router = APIRouter()
 )
 async def query_intelligence(
     request: IntelligenceQueryRequest,
+    db_session: AsyncSession = Depends(get_db_session),
     hybrid_retriever=Depends(get_hybrid_rerank_pipeline),
     answer_generator=Depends(get_answer_generator_service),
     citation_service=Depends(get_citation_service),
@@ -64,8 +69,10 @@ async def query_intelligence(
     hallucination_guard=Depends(get_hallucination_guard_service),
     governance_service=Depends(get_governance_service),
     audit_service=Depends(get_audit_service),
+    principal: Principal = Depends(require_access_principal),
 ) -> IntelligenceQueryResponse:
     """Run the canonical end-to-end intelligence pipeline."""
+    request.organization_id = principal.organization_id
     pipeline = build_intelligence_pipeline(
         hybrid_retriever=hybrid_retriever,
         answer_generator=answer_generator,
@@ -76,7 +83,7 @@ async def query_intelligence(
         audit_service=audit_service,
     )
     try:
-        return await pipeline.run(request)
+        return await pipeline.run(request, db_session=db_session)
     except Exception as exc:
         logger.error(
             "intelligence.query unhandled error: %s", exc, exc_info=True

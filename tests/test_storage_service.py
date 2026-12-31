@@ -81,7 +81,7 @@ async def test_storage_service_save_and_duplicate_prevention(db_session):
 
         # 1. Successful save
         path, checksum = await storage_service.save_file(file_stream, filename, "RBI")
-        assert path.startswith("RBI/")
+        assert path.startswith("default/RBI/")
         assert path.endswith(".pdf")
         assert len(checksum) == 64
 

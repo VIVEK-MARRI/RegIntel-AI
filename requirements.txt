@@ -36,6 +36,7 @@ psutil==7.0.0
 
 # --- Document / parsing / chunking ---
 PyMuPDF==1.27.2.3
+openpyxl==3.1.5
 
 # --- Embeddings + ML ---
 numpy==2.4.6
@@ -46,3 +47,4 @@ threadpoolctl==3.6.0
 networkx==3.6.1
 rank-bm25==0.2.2
 regex==2026.5.9
+redis==7.1.0

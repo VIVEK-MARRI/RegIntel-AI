@@ -69,15 +69,10 @@ def test_encode_single_text(mock_transformer):
     assert emb[0] == 1.0  # Mock returns 1.0 for first element
     assert sum(emb[1:]) == 0.0
 
-    # Test empty text returns zero-vector
-    empty_emb = provider.encode_text("")
-    assert len(empty_emb) == 384
-    assert sum(empty_emb) == 0.0
-
-    # Test whitespace text returns zero-vector
-    whitespace_emb = provider.encode_text("   ")
-    assert len(whitespace_emb) == 384
-    assert sum(whitespace_emb) == 0.0
+    with pytest.raises(ValueError, match="Cannot encode empty text"):
+        provider.encode_text("")
+    with pytest.raises(ValueError, match="Cannot encode empty text"):
+        provider.encode_text("   ")
 
 
 def test_encode_query_with_prefix(mock_transformer):
@@ -93,28 +88,16 @@ def test_encode_query_with_prefix(mock_transformer):
         assert len(emb) == 384
         mock_encode_text.assert_called_once_with("query_prefix: my search term")
 
-    # Empty query fallback
-    empty_emb = provider.encode_query("")
-    assert len(empty_emb) == 384
-    assert sum(empty_emb) == 0.0
+    with pytest.raises(ValueError, match="Cannot encode empty query"):
+        provider.encode_query("")
 
 
 def test_encode_batch(mock_transformer):
     provider = BGEEmbeddingProvider(model_name="BAAI/bge-small-en-v1.5")
 
     texts = ["First text", "", "Third text", "   "]
-    embeddings = provider.encode_batch(texts)
-
-    assert len(embeddings) == 4
-    assert len(embeddings[0]) == 384
-    # First is valid
-    assert embeddings[0][0] == 1.0
-    # Second is empty -> zero-vector
-    assert sum(embeddings[1]) == 0.0
-    # Third is valid
-    assert embeddings[2][0] == 1.0
-    # Fourth is whitespace -> zero-vector
-    assert sum(embeddings[3]) == 0.0
+    with pytest.raises(ValueError, match="Cannot encode empty text"):
+        provider.encode_batch(texts)
 
 
 def test_health_check(mock_transformer):

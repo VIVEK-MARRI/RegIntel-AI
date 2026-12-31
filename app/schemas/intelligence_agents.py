@@ -355,6 +355,64 @@ class RiskAgentHealth(BaseModel):
     last_error: str = ""
 
 
+class VerificationDecision(str, Enum):
+    VERIFIED = "VERIFIED"
+    PARTIALLY_SUPPORTED = "PARTIALLY_SUPPORTED"
+    UNSUPPORTED = "UNSUPPORTED"
+    CONFLICTED = "CONFLICTED"
+    OUTDATED = "OUTDATED"
+    INVALID_CITATION = "INVALID_CITATION"
+    REVIEW_REQUIRED = "REVIEW_REQUIRED"
+
+
+class AgentArtifact(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    artifact_id: str = Field(default_factory=lambda: f"art-{secrets.token_hex(4)}")
+    workflow_id: str = ""
+    task_id: str = ""
+    agent_name: str
+    organization_id: str = "default"
+    status: str
+    findings: List[Dict[str, Any]] = Field(default_factory=list)
+    claims: List[Dict[str, Any]] = Field(default_factory=list)
+    document_ids: List[str] = Field(default_factory=list)
+    evidence_ids: List[str] = Field(default_factory=list)
+    citations: List[Dict[str, Any]] = Field(default_factory=list)
+    assumptions: List[str] = Field(default_factory=list)
+    warnings: List[str] = Field(default_factory=list)
+    confidence: float = Field(0.0, ge=0.0, le=1.0)
+    created_at: float = Field(default_factory=time.time)
+
+
+class VerificationFinding(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    claim_id: str
+    evidence_ids: List[str] = Field(default_factory=list)
+    citation_status: str = "not_checked"
+    semantic_support_status: str = "not_checked"
+    temporal_validity_status: str = "not_checked"
+    conflict_status: str = "none"
+    decision: VerificationDecision
+    explanation: str = ""
+
+
+class VerificationAgentResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    result_id: str = Field(default_factory=lambda: f"vres-{uuid.uuid4().hex[:12]}")
+    agent: str = "verification"
+    agent_id: str = ""
+    organization_id: str = "default"
+    workflow_id: str = ""
+    findings: List[VerificationFinding] = Field(default_factory=list)
+    rejected_claim_ids: List[str] = Field(default_factory=list)
+    review_claim_ids: List[str] = Field(default_factory=list)
+    verified_claim_ids: List[str] = Field(default_factory=list)
+    confidence: float = Field(0.0, ge=0.0, le=1.0)
+
+
 # ─── Cross-agent collaboration + metrics ────────────────────────────────
 
 
@@ -437,6 +495,11 @@ __all__ = [
     "RiskAgentRequest",
     "RiskAgentResult",
     "RiskAgentHealth",
+    # Verification and typed artifacts
+    "VerificationDecision",
+    "AgentArtifact",
+    "VerificationFinding",
+    "VerificationAgentResult",
     # Collaboration
     "AgentCollaboration",
     "AgentMetricsSummary",

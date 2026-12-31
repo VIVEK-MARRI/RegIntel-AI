@@ -182,6 +182,7 @@ class Principal:
     roles: Tuple[Role, ...] = ()
     scopes: Tuple[Permission, ...] = ()
     extra_claims: Mapping[str, Any] = field(default_factory=dict)
+    organization_id: str = "default"
 
     @classmethod
     def from_jwt(cls, principal: JWTPrincipal) -> "Principal":
@@ -203,6 +204,11 @@ class Principal:
             roles=tuple(roles),
             scopes=tuple(scopes),
             extra_claims=principal.raw_claims,
+            organization_id=str(
+                principal.raw_claims.get("organization_id")
+                or principal.raw_claims.get("org_id")
+                or "default"
+            ),
         )
 
     def permissions(self) -> Set[Permission]:

@@ -4,6 +4,7 @@ import time
 import pickle
 import uuid
 import logging
+from datetime import date
 from typing import List, Dict, Any, Optional
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -355,6 +356,8 @@ class BM25RetrieverService(BM25Retriever):
         source: Optional[SourceEnum] = None,
         document_id: Optional[uuid.UUID] = None,
         active_only: bool = True,
+        organization_id: Optional[str] = None,
+        as_of_date: Optional[date] = None,
     ) -> List[Dict[str, Any]]:
         """Scores documents matching query and filters candidates by metadata constraints and score threshold."""
         start_time = time.perf_counter()
@@ -374,7 +377,7 @@ class BM25RetrieverService(BM25Retriever):
         )
 
         # Apply filters in database query
-        if active_only or source or document_id:
+        if active_only or source or document_id or organization_id:
             candidate_stmt = candidate_stmt.join(
                 Document, Document.id == DocumentChunk.document_id
             )
@@ -385,6 +388,23 @@ class BM25RetrieverService(BM25Retriever):
             if document_id:
                 candidate_stmt = candidate_stmt.where(
                     DocumentChunk.document_id == document_id
+                )
+            if organization_id:
+                candidate_stmt = candidate_stmt.where(
+                    Document.organization_id == organization_id
+                )
+            if as_of_date:
+                candidate_stmt = candidate_stmt.where(
+                    (Document.effective_date.is_(None))
+                    | (Document.effective_date <= as_of_date)
+                )
+                candidate_stmt = candidate_stmt.where(
+                    (Document.expiry_date.is_(None))
+                    | (Document.expiry_date >= as_of_date)
+                )
+                candidate_stmt = candidate_stmt.where(
+                    (Document.repeal_date.is_(None))
+                    | (Document.repeal_date >= as_of_date)
                 )
 
         candidate_res = await self.db_session.execute(candidate_stmt)

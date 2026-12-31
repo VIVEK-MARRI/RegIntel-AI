@@ -18,6 +18,8 @@ from app.schemas.alerts import (
     SubscriptionCreateRequest,
 )
 from app.services.alerting import AlertService
+from app.security.rbac import Principal
+from app.security.api import require_access_principal
 
 logger = logging.getLogger(__name__)
 
@@ -129,7 +131,9 @@ async def delete_subscription(
 async def create_alert(
     request: AlertCreateRequest,
     service: AlertService = Depends(get_alert_service),
+    principal: Principal = Depends(require_access_principal),
 ) -> Dict[str, Any]:
+    request.metadata["organization_id"] = principal.organization_id
     return service.create_alert(request).model_dump(mode="json")
 
 
@@ -160,6 +164,7 @@ async def list_alerts(
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
     service: AlertService = Depends(get_alert_service),
+    principal: Principal = Depends(require_access_principal),
 ) -> Dict[str, Any]:
     flt = AlertFilter(
         source=source,
@@ -170,7 +175,13 @@ async def list_alerts(
         page=page,
         page_size=page_size,
     )
-    return service.search(flt).model_dump(mode="json")
+    payload = service.search(flt).model_dump(mode="json")
+    payload["items"] = [
+        item for item in payload["items"]
+        if item.get("metadata", {}).get("organization_id") in (None, principal.organization_id)
+    ]
+    payload["total"] = len(payload["items"])
+    return payload
 
 
 # ─── Dynamic last ─────────────────────────────────────────────────────

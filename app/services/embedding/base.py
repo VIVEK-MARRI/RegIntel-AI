@@ -1,5 +1,17 @@
 from abc import ABC, abstractmethod
 from typing import List
+import math
+
+
+def validate_embedding_vector(vector: List[float], dimension: int) -> List[float]:
+    if len(vector) != dimension:
+        raise ValueError(
+            f"Embedding dimension mismatch: expected {dimension}, got {len(vector)}"
+        )
+    result = [float(value) for value in vector]
+    if any(not math.isfinite(value) for value in result):
+        raise ValueError("Embedding contains NaN or infinity")
+    return result
 
 
 class EmbeddingProvider(ABC):

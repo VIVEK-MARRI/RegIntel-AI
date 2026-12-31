@@ -8,6 +8,7 @@ from app.models.chunk import EmbeddingStatusEnum
 from app.repositories.embedding import ChunkEmbeddingRepository
 from app.services.chunk_registry import ChunkRegistryService
 from app.services.embedding.base import EmbeddingProvider
+from app.services.embedding.base import validate_embedding_vector
 
 logger = logging.getLogger(__name__)
 
@@ -46,12 +47,7 @@ class EmbeddingPipeline:
 
         if total_chunks == 0:
             duration_ms = (time.perf_counter() - start_time) * 1000
-            return {
-                "total_chunks": 0,
-                "processed_chunks": 0,
-                "failed_chunks": 0,
-                "duration_ms": duration_ms,
-            }
+            raise ValueError("Cannot generate embeddings: document has no persisted chunks")
 
         # Retrieve model details from provider
         model_name = self.embedding_provider.get_model_name()
@@ -107,7 +103,18 @@ class EmbeddingPipeline:
             for attempt in range(1, max_retries + 1):
                 try:
                     # encode_batch is run asynchronously (CPU/GPU evaluation)
-                    embeddings = self.embedding_provider.encode_batch(batch_contents)
+                    embeddings = await asyncio.to_thread(
+                        self.embedding_provider.encode_batch,
+                        batch_contents,
+                    )
+                    if len(embeddings) != len(batch_chunk_ids):
+                        raise ValueError(
+                            f"Embedding batch size mismatch: expected {len(batch_chunk_ids)}, got {len(embeddings)}"
+                        )
+                    embeddings = [
+                        validate_embedding_vector(vector, dimension)
+                        for vector in embeddings
+                    ]
                     break
                 except Exception as e:
                     error_occured = e

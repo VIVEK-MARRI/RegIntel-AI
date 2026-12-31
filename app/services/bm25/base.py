@@ -16,6 +16,7 @@ class BM25Retriever(ABC):
         source: Optional[SourceEnum] = None,
         document_id: Optional[uuid.UUID] = None,
         active_only: bool = True,
+        organization_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Retrieves top-K chunks matching query via BM25 keyword scoring.
 

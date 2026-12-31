@@ -10,6 +10,7 @@ import logging
 logger = logging.getLogger(__name__)
 
 from app.api.v1.alerts import router as alerts_router
+from app.api.v1.advanced_intelligence import router as advanced_intelligence_router
 from app.api.v1.answer_analytics import router as answer_analytics_router
 from app.api.v1.answer_generation import router as answer_generation_router
 from app.api.v1.analytics import router as analytics_router
@@ -59,6 +60,7 @@ from app.middleware import (
     RequestTracingMiddleware,
     SecurityHeadersMiddleware,
     SlidingWindowRateLimiter,
+    RedisSlidingWindowRateLimiter,
 )
 
 # Configure logging
@@ -210,6 +212,11 @@ app.include_router(impact_router, prefix="/api/v1", tags=["impact-analysis"])
 
 # Module 7.5 — Regulatory Alerting System
 app.include_router(alerts_router, prefix="/api/v1", tags=["alerting"])
+app.include_router(
+    advanced_intelligence_router,
+    prefix="/api/v1",
+    tags=["advanced-intelligence"],
+)
 
 # Module 7.6 — Knowledge Graph Layer
 app.include_router(knowledge_graph_router, prefix="/api/v1", tags=["knowledge-graph"])
@@ -321,9 +328,14 @@ if settings.SECURITY_HEADERS_ENABLED:
     app.add_middleware(SecurityHeadersMiddleware)
 
 if settings.RATE_LIMIT_ENABLED:
+    _rate_limiter = (
+        RedisSlidingWindowRateLimiter(settings.REDIS_URL)
+        if settings.REDIS_URL
+        else SlidingWindowRateLimiter()
+    )
     app.add_middleware(
         RateLimitMiddleware,
-        limiter=SlidingWindowRateLimiter(),
+        limiter=_rate_limiter,
         default_limit=settings.RATE_LIMIT_PER_MINUTE,
         window_seconds=60.0,
     )

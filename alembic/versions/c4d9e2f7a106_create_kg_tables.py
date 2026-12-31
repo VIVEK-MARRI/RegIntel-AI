@@ -21,7 +21,12 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def _table_exists(connection, name: str) -> bool:
-    return connection.dialect.has_table(connection, name)
+    try:
+        return connection.dialect.has_table(connection, name)
+    except Exception:
+        # Offline migrations use SQLAlchemy MockConnection, for which
+        # dialect.has_table is intentionally unavailable.
+        return False
 
 
 def upgrade() -> None:

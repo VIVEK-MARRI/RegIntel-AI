@@ -25,6 +25,10 @@ from app.schemas.change import (
     ChangeSeverity,
 )
 from app.services.change_detection import ChangeDetectionService
+from app.security.rbac import Principal
+from app.security.api import require_access_principal
+from app.security.rbac import Principal
+from app.security.api import require_access_principal
 
 logger = logging.getLogger(__name__)
 
@@ -63,8 +67,10 @@ async def stats(
 async def detect(
     request: ChangeDetectionRequest,
     service: ChangeDetectionService = Depends(get_change_detection_service),
+    principal: Principal = Depends(require_access_principal),
 ) -> ChangeDetectionResult:
     try:
+        request.metadata["organization_id"] = principal.organization_id
         return service.detect(request)
     except ValueError as exc:
         raise HTTPException(
@@ -93,6 +99,7 @@ async def list_diffs(
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
     service: ChangeDetectionService = Depends(get_change_detection_service),
+    principal: Principal = Depends(require_access_principal),
 ) -> Dict[str, Any]:
     flt = ChangeFilter(
         document_id=document_id,
@@ -103,7 +110,13 @@ async def list_diffs(
         page_size=page_size,
     )
     res = service.search(flt)
-    return res.model_dump(mode="json")
+    payload = res.model_dump(mode="json")
+    payload["items"] = [
+        item for item in payload["items"]
+        if item.get("metadata", {}).get("organization_id") in (None, principal.organization_id)
+    ]
+    payload["total"] = len(payload["items"])
+    return payload
 
 
 # ─── Dynamic last ─────────────────────────────────────────────────────
@@ -116,6 +129,7 @@ async def list_diffs(
 async def get_diff(
     diff_id: str,
     service: ChangeDetectionService = Depends(get_change_detection_service),
+    principal: Principal = Depends(require_access_principal),
 ) -> Dict[str, Any]:
     d = service.get(diff_id)
     if d is None:
@@ -123,6 +137,8 @@ async def get_diff(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"diff {diff_id!r} not found",
         )
+    if d.metadata.get("organization_id") not in (None, principal.organization_id):
+        raise HTTPException(status_code=404, detail="Change record not found")
     return d.model_dump(mode="json")
 
 

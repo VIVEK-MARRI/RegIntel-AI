@@ -4,6 +4,13 @@ import pytest
 import fitz
 import uuid
 import io
+
+
+async def process_uploaded_document(db_session, document_id):
+    from app.services.ingestion import build_default_auto_ingestion_service
+
+    service = build_default_auto_ingestion_service(db_session=db_session)
+    return await service.ingest_upload(str(document_id))
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.document import Document, StatusEnum
@@ -39,11 +46,12 @@ async def test_phase1_upload_validation(client: AsyncClient, db_session: AsyncSe
         data={"source": "RBI", "title": "Validation Test Document"},
         files={"file": ("test_circular.pdf", file_bytes, "application/pdf")},
     )
-    assert response.status_code == 201, f"Upload failed: {response.text}"
+    assert response.status_code == 202, f"Upload failed: {response.text}"
     res = response.json()
     assert "document_id" in res
-    assert res["status"] == "processing"
+    assert res["status"] == "queued"
     doc_id = res["document_id"]
+    await process_uploaded_document(db_session, doc_id)
 
     # 2. Duplicate upload rejection
     dup_bytes = io.BytesIO(pdf_bytes)
@@ -114,8 +122,10 @@ async def test_phase2_parsing_validation(client: AsyncClient, db_session: AsyncS
         data={"source": "RBI", "title": "KYC Norms Circular", "page_count": 5},
         files={"file": ("kyc_circular.pdf", file_bytes, "application/pdf")},
     )
-    assert upload_res.status_code == 201
+    assert upload_res.status_code == 202
     doc_id = uuid.UUID(upload_res.json()["document_id"])
+    await process_uploaded_document(db_session, doc_id)
+    await process_uploaded_document(db_session, doc_id)
 
     # Pipeline already parsed via upload endpoint — verify results from DB
     from app.repositories.page import PageRepository
@@ -173,8 +183,9 @@ async def test_phase3_chunking_validation(
         data={"source": "RBI", "title": "AML Norms Circular"},
         files={"file": ("aml.pdf", file_bytes, "application/pdf")},
     )
-    assert upload_res.status_code == 201
+    assert upload_res.status_code == 202
     doc_id = uuid.UUID(upload_res.json()["document_id"])
+    await process_uploaded_document(db_session, doc_id)
 
     # Pipeline already parsed via upload endpoint — proceed to chunking
     from app.services.structure.chunker import (
@@ -242,8 +253,9 @@ async def test_phase3_chunking_validation(
         data={"source": "SEBI", "title": "Medium Document"},
         files={"file": ("medium.pdf", medium_bytes, "application/pdf")},
     )
-    assert med_res.status_code == 201
+    assert med_res.status_code == 202
     med_id = uuid.UUID(med_res.json()["document_id"])
+    await process_uploaded_document(db_session, med_id)
 
     med_chunks = await chunker_service.chunk_document_by_id(med_id)
     assert len(med_chunks) > 0, "Medium document produced 0 chunks"
@@ -267,8 +279,9 @@ async def test_chunker_service_accepts_string_document_id(
         data={"source": "RBI", "title": "AML Norms Circular"},
         files={"file": ("aml.pdf", file_bytes, "application/pdf")},
     )
-    assert upload_res.status_code == 201
+    assert upload_res.status_code == 202
     doc_id = uuid.UUID(upload_res.json()["document_id"])
+    await process_uploaded_document(db_session, doc_id)
 
     from app.services.structure.chunker import (
         HierarchicalChunkerService,
@@ -314,8 +327,9 @@ async def test_phase4_embedding_validation(
         data={"source": "SEBI", "title": "Insider Trading Regulations"},
         files={"file": ("insider.pdf", file_bytes, "application/pdf")},
     )
-    assert upload_res.status_code == 201
+    assert upload_res.status_code == 202
     doc_id = uuid.UUID(upload_res.json()["document_id"])
+    await process_uploaded_document(db_session, doc_id)
 
     # Pipeline already parsed + chunked via upload endpoint
     # Get existing chunks from DB

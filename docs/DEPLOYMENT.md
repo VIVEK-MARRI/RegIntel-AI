@@ -163,7 +163,17 @@ the full recovery procedure.
 * Check `/api/v1/security/audit/records?status_min=200` for the
   successful request.
 
-## 12. Subscribe to updates
+## 12. Run ingestion workers
+
+Run the API and ingestion worker as separate processes or containers:
+
+```bash
+python -m app.services.ingestion_worker
+```
+
+Workers claim jobs from PostgreSQL, acquire independent database sessions, send heartbeats, and recover stale jobs after the configured heartbeat threshold. Do not run the parser pipeline inside the upload HTTP request.
+
+## 13. Subscribe to updates
 
 * GitHub releases: watch `regintel/regintel-ai` for `vX.Y.Z` tags.
 * Slack: `#regintel-releases`.

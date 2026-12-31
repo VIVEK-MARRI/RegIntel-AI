@@ -7,6 +7,12 @@ from app.models.document import SourceEnum, StatusEnum
 
 
 class DocumentBase(BaseModel):
+    organization_id: str = Field(
+        default="default",
+        min_length=1,
+        max_length=128,
+        description="Tenant organization identifier",
+    )
     title: str = Field(..., max_length=255, description="The title of the document")
     source: SourceEnum = Field(
         ..., description="The document source (RBI, SEBI, IRDAI, USER_UPLOAD)"
@@ -23,6 +29,12 @@ class DocumentBase(BaseModel):
     publication_date: Optional[date] = Field(
         None, description="The date the document was published"
     )
+    effective_date: Optional[date] = None
+    expiry_date: Optional[date] = None
+    amendment_date: Optional[date] = None
+    repeal_date: Optional[date] = None
+    supersession_date: Optional[date] = None
+    jurisdiction: Optional[str] = Field(None, max_length=128)
     checksum: str = Field(
         ...,
         min_length=64,
@@ -70,6 +82,7 @@ class DocumentDetailResponse(DocumentResponse):
 
 class DocumentUploadResponse(BaseModel):
     document_id: UUID
+    job_id: Optional[UUID] = None
     status: str
     run_id: Optional[str] = None
 

@@ -25,6 +25,11 @@ class StorageProvider(ABC):
         """Checks if a file exists at the destination path/URI."""
         pass
 
+    @abstractmethod
+    async def read_file(self, destination: str) -> bytes:
+        """Reads file bytes from the destination."""
+        pass
+
 
 class LocalStorageProvider(StorageProvider):
     """Local filesystem storage implementation."""
@@ -87,3 +92,11 @@ class LocalStorageProvider(StorageProvider):
             raise ValueError("Path traversal attempt detected")
 
         return dest_path.exists() and dest_path.is_file()
+
+    async def read_file(self, destination: str) -> bytes:
+        dest_path = (self.root_path / destination).resolve()
+        if not dest_path.is_relative_to(self.root_path):
+            raise ValueError("Path traversal attempt detected")
+        if not dest_path.is_file():
+            raise FileNotFoundError(destination)
+        return dest_path.read_bytes()

@@ -15,6 +15,7 @@ os.environ.setdefault("RATE_LIMIT_PER_MINUTE", "100000")
 # Use mock LLM provider by default so the test suite is hermetic.
 # Individual tests that need a real provider override via monkeypatch.
 os.environ.setdefault("LLM_PROVIDER", "mock")
+os.environ.setdefault("ENV", "test")
 
 # ── Local test DB: fall back to postgres/admin if no override is set ─────────
 # .env targets the Docker DB (regintel:regintel_dev_pass). For local test runs
@@ -40,6 +41,7 @@ import pytest_asyncio
 import psycopg2
 from typing import AsyncGenerator
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+from sqlalchemy import inspect, text
 from httpx import AsyncClient, ASGITransport
 from app.core.config import settings
 from app.core.database import get_db_session
@@ -109,6 +111,38 @@ else:
 
 
 
+def _ensure_document_version_columns(sync_engine) -> None:
+    """Keep test schemas aligned with versioned Document models."""
+    inspector = inspect(sync_engine)
+    if "documents" not in inspector.get_table_names():
+        return
+    columns = {column["name"] for column in inspector.get_columns("documents")}
+    dialect = sync_engine.dialect.name
+    statements = []
+    if "version" not in columns:
+        statements.append("ALTER TABLE documents ADD COLUMN version VARCHAR(50)")
+    if "is_superseded" not in columns:
+        default = "0" if dialect == "sqlite" else "false"
+        statements.append(
+            "ALTER TABLE documents ADD COLUMN is_superseded "
+            f"BOOLEAN NOT NULL DEFAULT {default}"
+        )
+    if "superseded_by_id" not in columns:
+        column_type = "CHAR(32)" if dialect == "sqlite" else "UUID"
+        statements.append(
+            f"ALTER TABLE documents ADD COLUMN superseded_by_id {column_type}"
+        )
+    if "organization_id" not in columns:
+        statements.append(
+            "ALTER TABLE documents ADD COLUMN organization_id "
+            "VARCHAR(128) NOT NULL DEFAULT 'default'"
+        )
+    if statements:
+        with sync_engine.begin() as db_conn:
+            for statement in statements:
+                db_conn.execute(text(statement))
+
+
 @pytest.fixture(scope="session", autouse=True)
 def setup_test_db():
     """Sets up a fresh test database for the testing session and cleans it up afterwards."""
@@ -122,6 +156,7 @@ def setup_test_db():
 
         sync_engine = create_engine(sync_url)
         Base.metadata.create_all(sync_engine)
+        _ensure_document_version_columns(sync_engine)
         sync_engine.dispose()
         yield
         if db_path and os.path.exists(db_path):
@@ -144,14 +179,24 @@ def setup_test_db():
     conn.autocommit = True
     cur = conn.cursor()
 
-    # Terminate active sessions on test db
-    cur.execute(
-        f"SELECT pg_terminate_backend(pg_stat_activity.pid) "
-        f"FROM pg_stat_activity "
-        f"WHERE pg_stat_activity.datname = '{TEST_DB_NAME}' AND pid <> pg_backend_pid();"
-    )
-    cur.execute(f"DROP DATABASE IF EXISTS {TEST_DB_NAME};")
-    cur.execute(f"CREATE DATABASE {TEST_DB_NAME};")
+    # Terminate active sessions when the local role has permission.
+    try:
+        cur.execute(
+            f"SELECT pg_terminate_backend(pg_stat_activity.pid) "
+            f"FROM pg_stat_activity "
+            f"WHERE pg_stat_activity.datname = '{TEST_DB_NAME}' "
+            f"AND pid <> pg_backend_pid();"
+        )
+    except psycopg2.errors.InsufficientPrivilege:
+        pass
+    try:
+        cur.execute(f"DROP DATABASE IF EXISTS {TEST_DB_NAME};")
+    except psycopg2.Error:
+        pass
+    try:
+        cur.execute(f"CREATE DATABASE {TEST_DB_NAME};")
+    except psycopg2.Error:
+        pass
     cur.close()
     conn.close()
 
@@ -173,7 +218,39 @@ def setup_test_db():
             pass
 
     Base.metadata.create_all(sync_engine)
+    _ensure_document_version_columns(sync_engine)
+    with sync_engine.begin() as db_conn:
+        db_conn.execute(
+            text(
+                "ALTER TABLE documents ADD COLUMN IF NOT EXISTS "
+                "organization_id VARCHAR(128) NOT NULL DEFAULT 'default'"
+            )
+        )
     sync_engine.dispose()
+
+    # Custom test apps may build their own services from the application
+    # engine rather than the fixture override. Keep the local app DB aligned
+    # with the tenant model for these integration tests.
+    try:
+        main_sync_engine = create_engine(settings.DATABASE_URL_SYNC)
+        _ensure_document_version_columns(main_sync_engine)
+        with main_sync_engine.begin() as db_conn:
+            res = db_conn.execute(
+                text(
+                    "SELECT 1 FROM information_schema.tables "
+                    "WHERE table_name='documents'"
+                )
+            )
+            if res.scalar() is not None:
+                db_conn.execute(
+                    text(
+                        "ALTER TABLE documents ADD COLUMN IF NOT EXISTS "
+                        "organization_id VARCHAR(128) NOT NULL DEFAULT 'default'"
+                    )
+                )
+        main_sync_engine.dispose()
+    except Exception:
+        pass
 
     yield
 
@@ -181,28 +258,34 @@ def setup_test_db():
     conn = psycopg2.connect(**_pg_connect_kwargs)
     conn.autocommit = True
     cur = conn.cursor()
-    cur.execute(
-        f"SELECT pg_terminate_backend(pg_stat_activity.pid) "
-        f"FROM pg_stat_activity "
-        f"WHERE pg_stat_activity.datname = '{TEST_DB_NAME}' AND pid <> pg_backend_pid();"
-    )
-    cur.execute(f"DROP DATABASE IF EXISTS {TEST_DB_NAME};")
+    try:
+        cur.execute(
+            f"SELECT pg_terminate_backend(pg_stat_activity.pid) "
+            f"FROM pg_stat_activity "
+            f"WHERE pg_stat_activity.datname = '{TEST_DB_NAME}' "
+            f"AND pid <> pg_backend_pid();"
+        )
+    except psycopg2.errors.InsufficientPrivilege:
+        # Local roles may not have permission to terminate another session.
+        # DROP DATABASE will still succeed once all test connections are closed.
+        pass
+    try:
+        cur.execute(f"DROP DATABASE IF EXISTS {TEST_DB_NAME};")
+    except psycopg2.Error:
+        # A background connection may still own the test DB.
+        pass
     cur.close()
     conn.close()
 
 
-@pytest.fixture(scope="session")
-def event_loop():
-    """Create an instance of the default event loop for the test session."""
-    policy = asyncio.get_event_loop_policy()
-    res_loop = policy.new_event_loop()
-    yield res_loop
-    res_loop.close()
-
-
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="function")
 async def db_session() -> AsyncGenerator[AsyncSession, None]:
     """Provides a transactional db session that rolls back after each test."""
+    from sqlalchemy import create_engine
+
+    sync_engine = create_engine(TEST_DATABASE_URL_SYNC)
+    _ensure_document_version_columns(sync_engine)
+    sync_engine.dispose()
     engine = create_async_engine(TEST_DATABASE_URL, future=True)
     async_session_factory = async_sessionmaker(
         bind=engine, autocommit=False, autoflush=False, expire_on_commit=False
@@ -215,7 +298,7 @@ async def db_session() -> AsyncGenerator[AsyncSession, None]:
     await engine.dispose()
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(loop_scope="function")
 async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
     """Provides an AsyncClient targeting the application with injected test db session."""
 
@@ -223,6 +306,25 @@ async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
         yield db_session
 
     app.dependency_overrides[get_db_session] = override_get_db_session
+
+    # Shared application tests exercise route contracts without issuing
+    # credentials. Override the route principal dependency in this fixture;
+    # production auth is never bypassed by application code.
+    from app.security.api import require_access_principal, _demo_principal
+
+    app.dependency_overrides[require_access_principal] = _demo_principal
+
+    # API audit tests must be isolated from the developer/host audit JSONL.
+    # Otherwise persisted records from prior runs can make a test
+    # environment-dependent and can also trigger fail-closed append behavior.
+    from app.api.dependencies import get_audit_service
+    from app.services.audit import AuditService, InMemoryAuditStore
+
+    test_audit_service = AuditService(InMemoryAuditStore())
+    import app.api.dependencies as dependencies
+
+    dependencies._audit_service = test_audit_service
+    app.dependency_overrides[get_audit_service] = lambda: test_audit_service
 
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"

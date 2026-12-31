@@ -13,6 +13,7 @@ Public surface
 from __future__ import annotations
 
 import json
+import asyncio
 import logging
 import os
 import re
@@ -55,6 +56,59 @@ class KnowledgeProviderProtocol(Protocol):
     def search(self, query: str, *, top_k: int = 5) -> List[Dict[str, Any]]: ...
 
     def get_by_id(self, item_id: str) -> Optional[Dict[str, Any]]: ...
+
+
+class CanonicalRAGKnowledgeProvider:
+    """Tenant-aware adapter from research retrieval to the canonical RAG stack."""
+
+    def __init__(self) -> None:
+        self.organization_id = "default"
+
+    def set_organization(self, organization_id: Optional[str]) -> None:
+        self.organization_id = organization_id or "default"
+
+    async def _search_async(self, query: str, top_k: int) -> List[Dict[str, Any]]:
+        from app.core.database import async_session_factory
+        from app.services.embedding import embedding_provider
+        from app.services.embedding.retrieval import RetrievalService
+
+        async with async_session_factory() as session:
+            retrieval = RetrievalService(session, embedding_provider)
+            response = await retrieval.retrieve(
+                query=query,
+                top_k=top_k,
+                organization_id=self.organization_id,
+                active_only=True,
+            )
+            return response.get("results", [])
+
+    def search(self, query: str, *, top_k: int = 5) -> List[Dict[str, Any]]:
+        def run() -> List[Dict[str, Any]]:
+            return asyncio.run(self._search_async(query, top_k))
+
+        with __import__("concurrent.futures").ThreadPoolExecutor(max_workers=1) as executor:
+            results = executor.submit(run).result(timeout=30)
+        normalized = []
+        for result in results:
+            metadata = dict(result.get("metadata") or {})
+            normalized.append(
+                {
+                    "id": result.get("chunk_id"),
+                    "title": metadata.get("document_title")
+                    or f"Document {metadata.get('document_id', '')}",
+                    "body": result.get("content", ""),
+                    "score": result.get("score", 0.0),
+                    "url": None,
+                    "document_id": metadata.get("document_id"),
+                    "page_number": metadata.get("page_number"),
+                    "section": metadata.get("section"),
+                    "organization_id": self.organization_id,
+                }
+            )
+        return normalized
+
+    def get_by_id(self, item_id: str) -> Optional[Dict[str, Any]]:
+        return None
 
 
 class InMemoryKnowledgeProvider:
@@ -523,6 +577,13 @@ class ResearchService:
         knowledge_items: Optional[List[Dict[str, Any]]] = None,
     ) -> ResearchReport:
         with track_request(endpoint="/api/v1/research/run", strategy="research_run"):
+            if hasattr(self.provider, "set_organization"):
+                organization_id = (
+                    request.context.get("organization_id")
+                    if isinstance(request.context, dict)
+                    else None
+                )
+                self.provider.set_organization(organization_id)
             if knowledge_items:
                 for item in knowledge_items:
                     self.provider.add(item)
@@ -594,11 +655,15 @@ def build_default_research_service(
 ) -> ResearchService:
     persist = os.path.join(settings.STORAGE_ROOT, "research", "research.jsonl")
     store = InMemoryResearchStore(persist_path=persist)
-    return ResearchService(store=store, provider=provider)
+    return ResearchService(
+        store=store,
+        provider=provider or CanonicalRAGKnowledgeProvider(),
+    )
 
 
 __all__ = [
     "KnowledgeProviderProtocol",
+    "CanonicalRAGKnowledgeProvider",
     "InMemoryKnowledgeProvider",
     "HybridKnowledgeProvider",
     "ResearchPlanner",

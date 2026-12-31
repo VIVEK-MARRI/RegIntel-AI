@@ -6,6 +6,8 @@ from pathlib import Path
 from typing import List
 
 import pytest
+from app.security.api import require_access_principal
+from app.security.rbac import Principal
 from httpx import ASGITransport, AsyncClient
 
 from app.api.dependencies import get_alert_service, reset_alert_service
@@ -41,9 +43,13 @@ from app.services.observability import reset_alert_metrics
 
 @pytest.fixture(autouse=True)
 def _reset_singletons():
+    app.dependency_overrides[require_access_principal] = lambda: Principal(
+        subject_id="test-user", organization_id="default"
+    )
     reset_alert_service()
     reset_alert_metrics()
     yield
+    app.dependency_overrides.pop(require_access_principal, None)
     reset_alert_service()
     reset_alert_metrics()
 

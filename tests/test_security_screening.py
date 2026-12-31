@@ -211,7 +211,7 @@ async def test_ingestion_screening_creates_threat_events(
         data={"source": "RBI", "title": "Injection Test Doc"},
         files={"file": ("inj.pdf", file_bytes, "application/pdf")},
     )
-    assert upload_res.status_code == 201
+    assert upload_res.status_code == 202
     doc_id = uuid.UUID(upload_res.json()["document_id"])
 
     doc_service = DocumentService(db_session)

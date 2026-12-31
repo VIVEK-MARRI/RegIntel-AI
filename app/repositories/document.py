@@ -14,13 +14,30 @@ class DocumentRepository(BaseRepository[Document]):
         """Saves a new Document registry entry."""
         return await self.create(document_obj)
 
-    async def get_document(self, document_id: uuid.UUID) -> Optional[Document]:
+    async def get_document(
+        self,
+        document_id: uuid.UUID,
+        organization_id: Optional[str] = None,
+    ) -> Optional[Document]:
         """Retrieves a Document registry entry by its ID."""
-        return await self.get(document_id)
+        if organization_id is None:
+            return await self.get(document_id)
+        query = select(self.model).where(
+            self.model.id == document_id,
+            self.model.organization_id == organization_id,
+        )
+        result = await self.db_session.execute(query)
+        return result.scalars().first()
 
-    async def get_document_by_checksum(self, checksum: str) -> Optional[Document]:
+    async def get_document_by_checksum(
+        self,
+        checksum: str,
+        organization_id: Optional[str] = None,
+    ) -> Optional[Document]:
         """Retrieves a Document registry entry by its checksum."""
         query = select(self.model).where(self.model.checksum == checksum)
+        if organization_id is not None:
+            query = query.where(self.model.organization_id == organization_id)
         result = await self.db_session.execute(query)
         return result.scalars().first()
 
@@ -32,9 +49,12 @@ class DocumentRepository(BaseRepository[Document]):
         sort_order: str = "desc",
         skip: int = 0,
         limit: int = 100,
+        organization_id: Optional[str] = None,
     ) -> Sequence[Document]:
         """Lists Document entries with optional filters and dynamic sorting."""
         query = select(self.model)
+        if organization_id is not None:
+            query = query.where(self.model.organization_id == organization_id)
         if source:
             query = query.where(self.model.source == source)
         if status:

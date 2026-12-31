@@ -394,7 +394,7 @@ async def test_api_chain_integrity(
     r2 = await client.get("/api/v1/audit/integrity")
     assert r2.status_code == 200
     body = r2.json()
-    assert body["intact"] is True
+    assert body["intact"] is True, body
 
 
 @pytest.mark.asyncio

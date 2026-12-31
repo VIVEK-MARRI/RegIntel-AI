@@ -3,6 +3,28 @@ from httpx import AsyncClient
 
 
 @pytest.mark.asyncio
+async def test_document_repository_cross_tenant_lookup(db_session):
+    from app.models.document import Document, SourceEnum, StatusEnum
+    from app.repositories.document import DocumentRepository
+
+    document = Document(
+        title="Tenant A document",
+        source=SourceEnum.RBI,
+        file_name="tenant-a.txt",
+        file_path="/tenant-a.txt",
+        checksum="d" * 64,
+        status=StatusEnum.UPLOADED,
+        organization_id="org-a",
+    )
+    db_session.add(document)
+    await db_session.commit()
+
+    repository = DocumentRepository(db_session)
+    assert await repository.get_document(document.id, organization_id="org-a") is not None
+    assert await repository.get_document(document.id, organization_id="org-b") is None
+
+
+@pytest.mark.asyncio
 async def test_health_check(client: AsyncClient):
     response = await client.get("/health")
     assert response.status_code == 200
@@ -206,7 +228,11 @@ async def test_upload_document_api(client: AsyncClient):
     import io
     from unittest.mock import patch
 
-    file_content = b"PDF API upload content SEBI regulation"
+    import fitz
+    pdf = fitz.open()
+    pdf.new_page().insert_text((72, 72), "PDF API upload content SEBI regulation")
+    file_content = pdf.tobytes()
+    pdf.close()
     file_bytes = io.BytesIO(file_content)
 
     # 1. Successful upload
@@ -222,10 +248,10 @@ async def test_upload_document_api(client: AsyncClient):
         files={"file": ("sebi_insider.pdf", file_bytes, "application/pdf")},
     )
 
-    assert response.status_code == 201
+    assert response.status_code == 202
     res_data = response.json()
     assert "document_id" in res_data
-    assert res_data["status"] == "processing"
+    assert res_data["status"] == "queued"
 
     doc_id = res_data["document_id"]
 

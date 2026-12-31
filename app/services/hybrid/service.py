@@ -15,6 +15,7 @@ import asyncio
 import time
 import uuid
 import logging
+from datetime import date
 from dataclasses import dataclass, field
 from typing import List, Dict, Any, Optional
 
@@ -119,6 +120,8 @@ class HybridRetriever:
         source: Optional[SourceEnum] = None,
         document_id: Optional[uuid.UUID] = None,
         active_only: bool = True,
+        organization_id: Optional[str] = None,
+        as_of_date: Optional[date] = None,
     ) -> List[Dict[str, Any]]:
         """Wraps semantic retrieval service."""
         dense_response = await self.retrieval_service.retrieve(
@@ -127,6 +130,8 @@ class HybridRetriever:
             source=source,
             document_id=document_id,
             active_only=active_only,
+            organization_id=organization_id,
+            as_of_date=as_of_date,
         )
         return dense_response.get("results", [])
 
@@ -137,6 +142,8 @@ class HybridRetriever:
         source: Optional[SourceEnum] = None,
         document_id: Optional[uuid.UUID] = None,
         active_only: bool = True,
+        organization_id: Optional[str] = None,
+        as_of_date: Optional[date] = None,
     ) -> List[Dict[str, Any]]:
         """Wraps BM25 keyword search."""
         return await self.bm25_retriever.retrieve(
@@ -145,6 +152,8 @@ class HybridRetriever:
             source=source,
             document_id=document_id,
             active_only=active_only,
+            organization_id=organization_id,
+            as_of_date=as_of_date,
         )
 
     async def retrieve_hybrid(
@@ -162,6 +171,8 @@ class HybridRetriever:
         document_id: Optional[uuid.UUID] = None,
         use_query_analysis: bool = True,
         active_only: bool = True,
+        organization_id: Optional[str] = None,
+        as_of_date: Optional[date] = None,
     ) -> HybridSearchResponse:
         """Coordinates and fuses dense and keyword search queries.
 
@@ -227,10 +238,30 @@ class HybridRetriever:
 
         if strategy in (RetrievalStrategy.DENSE, RetrievalStrategy.HYBRID):
             dense_idx = len(coros)
-            coros.append(self.retrieve_dense(query, dense_top_k, source, document_id, active_only))
+            coros.append(
+                self.retrieve_dense(
+                    query,
+                    dense_top_k,
+                    source,
+                    document_id,
+                    active_only,
+                    organization_id,
+                    as_of_date,
+                )
+            )
         if strategy in (RetrievalStrategy.KEYWORD, RetrievalStrategy.HYBRID):
             bm25_idx = len(coros)
-            coros.append(self.retrieve_bm25(query, bm25_top_k, source, document_id, active_only))
+            coros.append(
+                self.retrieve_bm25(
+                    query,
+                    bm25_top_k,
+                    source,
+                    document_id,
+                    active_only,
+                    organization_id,
+                    as_of_date,
+                )
+            )
 
         if len(coros) > 1:
             # Run dense and BM25 concurrently

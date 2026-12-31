@@ -6,6 +6,7 @@ import os
 import sys
 
 import pytest
+import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
@@ -559,8 +560,8 @@ def test_ingestion_scheduler_status_default():
 # ─── API integration ────────────────────────────────────────────────────
 
 
-@pytest.fixture
-def fresh_service():
+@pytest_asyncio.fixture
+async def fresh_service(db_session):
     import uuid
     from typing import List
 
@@ -622,6 +623,7 @@ startxref
     return build_default_auto_ingestion_service(
         downloader=MockDownloader(),
         embedding_provider=MockEmbeddingProvider(),
+        db_session=db_session,
     )
 
 

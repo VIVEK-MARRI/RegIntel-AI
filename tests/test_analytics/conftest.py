@@ -26,7 +26,7 @@ ANALYTICS_TABLES = [
 ]
 
 
-@pytest_asyncio.fixture(scope="session")
+@pytest_asyncio.fixture
 async def engine():
     """Create a test database engine with a shared in-memory connection."""
     engine = create_async_engine(

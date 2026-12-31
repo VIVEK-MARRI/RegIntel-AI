@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import time
 import uuid
+from datetime import date
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -143,6 +144,8 @@ class HybridRerankPipeline:
         document_id: Optional[uuid.UUID] = None,
         use_query_analysis: bool = True,
         active_only: bool = True,
+        organization_id: Optional[str] = None,
+        as_of_date: Optional[date] = None,
     ) -> "HybridRerankResponse":
         """Execute the full hybrid retrieval + reranking pipeline.
 
@@ -187,6 +190,8 @@ class HybridRerankPipeline:
             document_id=document_id,
             use_query_analysis=use_query_analysis,
             active_only=active_only,
+            organization_id=organization_id,
+            as_of_date=as_of_date,
         )
 
         # Extract telemetry from hybrid response metrics

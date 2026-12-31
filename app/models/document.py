@@ -45,13 +45,19 @@ class Document(Base):
     file_path: Mapped[str] = mapped_column(String(512), nullable=False)
     document_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
     publication_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    effective_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    expiry_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    amendment_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    repeal_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    supersession_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    jurisdiction: Mapped[str | None] = mapped_column(String(128), nullable=True)
     status: Mapped[StatusEnum] = mapped_column(
         SQLEnum(StatusEnum, name="status_enum"),
         default=StatusEnum.UPLOADED,
         nullable=False,
     )
     checksum: Mapped[str] = mapped_column(
-        String(64), nullable=False, unique=True, index=True
+        String(64), nullable=False, index=True
     )
     page_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     uploaded_at: Mapped[datetime] = mapped_column(
@@ -64,6 +70,9 @@ class Document(Base):
         default=lambda: datetime.now(timezone.utc),
         onupdate=lambda: datetime.now(timezone.utc),
         nullable=False,
+    )
+    organization_id: Mapped[str] = mapped_column(
+        String(128), default="default", nullable=False, index=True
     )
     
     # Versioning & Supersession

@@ -221,6 +221,8 @@ class JWTIssuer:
                 if k in access_claims:
                     continue
                 access_claims[k] = v
+                if k not in refresh_claims:
+                    refresh_claims[k] = v
 
         return TokenPair(
             access_token=self._encode(access_claims),
@@ -263,10 +265,19 @@ class JWTIssuer:
         principal = self.verify(refresh_token)
         if principal.raw_claims.get("token_use") != "refresh":
             raise JWTError("not a refresh token")
+        organization_id = (
+            principal.raw_claims.get("organization_id")
+            or principal.raw_claims.get("org_id")
+            or "default"
+        )
         return self.issue(
             principal.sub,
             roles=principal.roles,
             scopes=principal.scopes,
+            extra_claims={
+                "organization_id": organization_id,
+                "org_id": organization_id,
+            },
         )
 
 

@@ -180,6 +180,7 @@ class UserManagement:
                 status=request.status,
                 department=request.department,
                 metadata=request.metadata,
+                organization_id=request.organization_id,
             )
             if request.password:
                 user.password_hash = _hash_password(request.password)
@@ -225,6 +226,8 @@ class UserManagement:
             user.status = request.status
         if request.metadata is not None:
             user.metadata = request.metadata
+        if request.organization_id is not None:
+            user.organization_id = request.organization_id
         user.updated_at = time.time()
         self._store.update_user(user)
         get_admin_metrics().record_user_updated(

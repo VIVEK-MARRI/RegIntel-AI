@@ -58,6 +58,8 @@ from app.schemas.hybrid_search import (
 from app.services.analytics.service import AnalyticsService
 from app.services.bm25.bm25_service import BM25Service
 from app.services.bm25.retriever import IndexStatus
+from app.security.rbac import Principal
+from app.security.api import require_access_principal
 from app.services.embedding.retrieval import RetrievalService
 from app.services.hybrid.service import HybridRetriever
 from app.services.observability import (
@@ -134,6 +136,7 @@ def _build_strategy_distribution() -> Dict[str, int]:
 async def dense_search(
     request: DenseSearchRequest,
     retrieval_service: RetrievalService = Depends(get_retrieval_service),
+    principal: Principal = Depends(require_access_principal),
 ) -> SearchResponse:
     request_id = uuid.uuid4().hex
     endpoint_path = "/api/v1/search/dense"
@@ -149,6 +152,8 @@ async def dense_search(
                 distance_metric=request.distance_metric,
                 source=request.filters.source,
                 document_id=request.filters.document_id,
+                organization_id=principal.organization_id,
+                as_of_date=request.as_of_date,
             )
         except Exception as exc:  # noqa: BLE001 - surface as 500
             logger.exception("Dense search failed (request_id=%s)", request_id)
@@ -218,6 +223,7 @@ async def dense_search(
 async def bm25_search(
     request: BM25SearchRequest,
     bm25_service: BM25Service = Depends(get_bm25_service),
+    principal: Principal = Depends(require_access_principal),
 ) -> SearchResponse:
     request_id = uuid.uuid4().hex
     endpoint_path = "/api/v1/search/bm25"
@@ -320,6 +326,7 @@ async def hybrid_search(
     hybrid_retriever: HybridRetriever = Depends(get_hybrid_retriever),
     reranker: RerankerService = Depends(get_reranker_service),
     query_analyzer: QueryAnalyzer = Depends(get_query_analyzer),
+    principal: Principal = Depends(require_access_principal),
 ) -> HybridSearchResponse:
     request_id = uuid.uuid4().hex
     endpoint_path = "/api/v1/search/hybrid"
@@ -359,6 +366,8 @@ async def hybrid_search(
                 source=request.filters.source,
                 document_id=request.filters.document_id,
                 use_query_analysis=request.use_query_analysis,
+                organization_id=principal.organization_id,
+                as_of_date=request.as_of_date,
             )
         except Exception as exc:  # noqa: BLE001
             logger.exception("Hybrid retrieval failed (request_id=%s)", request_id)
